@@ -44,6 +44,10 @@ enabled, same account, Chrome restarted).
 - **Who advertises**, how many ads, how long they've been running, where the
   ads lead (Direct/Messenger, Instagram profile, site, marketplace, app
   store, WhatsApp, Telegram, Telegram bot, affiliate link).
+- **Where an Instagram profile leads next**: with your consent Claude reads
+  the bio links of the profiles the ads lead to (read-only, no login by the
+  agent, up to 20 per run) and shows the next step of the funnel: Telegram,
+  a closed group, a bot, a multi-link page or a site (`profiles.js`).
 - **Which offers and hooks repeat**: discounts, free shipping, bonus,
   personalization, guarantee, urgency and more, with niche-specific hooks from
   presets. Prices and typical discounts (UAH or USD).

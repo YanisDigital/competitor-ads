@@ -381,6 +381,26 @@ def main() -> None:
             "По объявлениям не определить, конкурент ли это. В цифры отчёта эти рекламодатели не вошли (curation.json, ключ disputed); решение за вами.")).font = f_note
         wdi.freeze_panes = "A2"
 
+    # ---- Instagram profiles the ads lead to, and the links of their bios (profiles.json, written by profiles.js) ----
+    pf = report.get("profile_funnel") or {}
+    if pf.get("profiles"):
+        status_ru = {"ok": "ссылки есть", "no_links": "ссылок нет", "private": "закрытый профиль", "not_found": "профиля нет",
+                     "login_wall": "не открылся без входа", "unchecked": "не проверено"}
+        wig = wb.create_sheet("Профили Instagram")
+        header(wig, 1, ["Профиль", "Рекламодатель", "Объявлений", "Шапка", "Проверено", "Ссылки из шапки", "Дальше", "Заметка"], [40, 36, 12, 22, 12, 60, 30, 40])
+        for i, p in enumerate(pf.get("list", []), 2):
+            # bio links are third-party: plain text (put() keeps them out of formulas), no hyperlink; only our profile URL is a link
+            put(wig, i, [p["url"], ", ".join(p["pages"]), p["ads"], status_ru.get(p["status"], p["status"]), p["checked"],
+                         "\n".join(l["url"] for l in p["links"]), ", ".join(p["next"]), p["note"]])
+            wig.cell(row=i, column=1).hyperlink = p["url"]
+            wig.cell(row=i, column=1).font = f_link
+        nb = ", ".join(f"{k} {v}" for k, v in (pf.get("next_by_advertiser") or {}).items())
+        wig.cell(row=len(pf.get("list", [])) + 3, column=1, value=(
+            f"Рекламодателей, чья реклама ведёт в профиль Instagram: {pf['advertisers']} (объявлений: {pf['ads']}). Проверено профилей: {pf['checked']}, всего профилей: {pf['profiles']}"
+            ". Воронка часто идёт дальше по ссылке в шапке (Telegram, закрытая группа, сайт, мультиссылка). Шапка читается на дату проверки."
+            + (f" Дальше после профиля (рекламодателей): {nb}." if nb else ""))).font = f_note
+        wig.freeze_panes = "A2"
+
     # ---- Analyst's conclusions (analysis.md next to ads.csv): the text of the plan or the proposal, one paragraph per row ----
     analysis_path = folder / "analysis.md"
     if analysis_path.exists():

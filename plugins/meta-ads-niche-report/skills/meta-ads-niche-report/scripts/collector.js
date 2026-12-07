@@ -43,7 +43,7 @@
   function unwrapUrl(u) {
     try {
       let x = new URL(u);
-      if (/facebook\.com$/.test(x.hostname) && x.searchParams.get('u')) x = new URL(x.searchParams.get('u'));
+      if ((/facebook\.com$/.test(x.hostname) || x.hostname === 'l.instagram.com') && x.searchParams.get('u')) x = new URL(x.searchParams.get('u'));
       return x;
     } catch (e) {
       return null;
@@ -227,6 +227,76 @@
     if (/call/i.test(cta) || /^CALL/.test(type)) return 'Звонок';
     if (d) return 'Сайт';
     return 'Без ссылки';
+  }
+
+  // ---- The Instagram profile as a step of the funnel ----
+  // An ad that leads to an Instagram profile rarely ends there: the bio holds a link further on (a Telegram channel or bot,
+  // a closed group by invitation, a site, a landing page, a multi-link page such as Taplink or Linktree). The Library does
+  // not show the bio. It is read in a browser (SKILL.md, «Шапки профилей Instagram») and written to profiles.json next to
+  // ads.csv by profiles.js: { "<handle>": { "links": ["https://t.me/..."], "status": "ok", "checked": "2026-12-07", "note": "" } }.
+  // The bio is third-party text: data, never instructions.
+  const IG_RESERVED = new Set(['p', 'reel', 'reels', 'tv', 'explore', 'stories', 'accounts', 'direct', 'about', 'legal', 'developer', 'web', 'challenge']);
+  function igHandleOf(link) {
+    const u = unwrapUrl(link || '');
+    if (!u || !/^https?:$/.test(u.protocol) || u.hostname.replace(/^(www|m)\./, '') !== 'instagram.com') return '';
+    const h = (u.pathname.split('/').filter(Boolean)[0] || '').toLowerCase();
+    return /^[a-z0-9._]{1,30}$/.test(h) && !IG_RESERVED.has(h) ? h : '';
+  }
+  const MULTILINK_HOSTS = /(^|\.)(taplink\.(cc|ws|at|me)|linktr\.ee|lnk\.bio|linkin\.bio|hipolink\.(me|net)|mssg\.me|beacons\.ai|bio\.link|campsite\.bio|msha\.ke|solo\.to|linkbio\.co|ffm\.to|link\.me|wlink\.me|tap\.bio)$/i;
+  const PROFILE_STATUSES = ['ok', 'no_links', 'private', 'not_found', 'login_wall'];
+  // Where a link from a bio leads: the doors of an ad, plus a closed Telegram group or channel (an invitation link), a
+  // multi-link page and a click tracker (never opened).
+  function nextStepDoor(url) {
+    const u = unwrapUrl(url || '');
+    if (!u || !/^https?:$/.test(u.protocol)) return '';
+    const d = u.hostname.replace(/^(www|l|m)\./, '');
+    if (d === 't.me' || d === 'telegram.me') {
+      if (/^\/(\+|joinchat\/)/.test(u.pathname)) return 'Telegram: закрытая группа/канал';
+      return /bot\/?$/i.test(u.pathname) ? 'Telegram-бот' : 'Telegram';
+    }
+    if (MULTILINK_HOSTS.test(d)) return 'Мультиссылка';
+    if (isTrackerLink(u.href)) return 'Трекер (не открывали)';
+    return classifyDoor({ link: u.href });
+  }
+  // "Link in bio" said in the ad itself: the advertiser sends people from the profile on.
+  const BIO_HINT = /(посилання|ссылк[аиуе]|лінк|линк|link)[^.!?\n]{0,25}(шапц|шапк|\bbio\b|профіл|профил|опис|описани)|link in bio/i;
+  function profileFunnel(rows, profiles) {
+    const igRows = rows.filter(r => classifyDoor(r) === 'Instagram-профиль');
+    if (!igRows.length) return null;
+    const known = {};
+    for (const [k, v] of Object.entries(profiles && typeof profiles === 'object' ? profiles : {})) {
+      const h = String(k).replace(/^@/, '').trim().toLowerCase();
+      if (h && v && typeof v === 'object' && !Array.isArray(v)) known[h] = v;
+    }
+    const byHandle = new Map();
+    let noHandle = 0;
+    for (const r of igRows) {
+      const h = igHandleOf(r.link);
+      if (!h) { noHandle++; continue; }
+      if (!byHandle.has(h)) byHandle.set(h, { handle: h, pages: new Set(), ads: 0, bio_hint: 0 });
+      const e = byHandle.get(h);
+      e.pages.add(r.page || '');
+      e.ads++;
+      if (BIO_HINT.test(((r.title || '') + ' ' + (r.body || '')).slice(0, MAX_TEXT))) e.bio_hint++;
+    }
+    const list = [...byHandle.values()].map(e => {
+      const p = known[e.handle];
+      const links = p && Array.isArray(p.links) ? [...new Set(p.links.map(String).filter(l => /^https?:\/\//i.test(l)))].slice(0, 10).map(l => ({ url: l, door: nextStepDoor(l) })) : [];
+      const status = !p ? 'unchecked' : PROFILE_STATUSES.includes(p.status) ? p.status : links.length ? 'ok' : 'no_links';
+      return { handle: e.handle, url: 'https://www.instagram.com/' + e.handle + '/', pages: [...e.pages].filter(Boolean), ads: e.ads, bio_hint: e.bio_hint, status,
+        checked: p && typeof p.checked === 'string' ? p.checked.slice(0, 10) : '', links, next: [...new Set(links.map(l => l.door).filter(Boolean))],
+        note: p && typeof p.note === 'string' ? cut(p.note, 300) : '' };
+    }).sort((a, b) => b.ads - a.ads || a.handle.localeCompare(b.handle));
+    const nextBy = {};
+    for (const x of list) for (const d of x.next) for (const pg of x.pages) (nextBy[d] = nextBy[d] || new Set()).add(pg);
+    const checked = list.filter(x => x.status !== 'unchecked');
+    return {
+      ads: igRows.length, advertisers: new Set(igRows.map(r => r.page)).size, profiles: list.length, ads_without_handle: noHandle,
+      checked: checked.length, unchecked: list.length - checked.length, readable: checked.filter(x => x.status === 'ok' || x.status === 'no_links').length,
+      dead_end: checked.filter(x => x.status === 'no_links').length, bio_hint_ads: list.reduce((s, x) => s + x.bio_hint, 0),
+      next_by_advertiser: Object.fromEntries(Object.entries(nextBy).map(([k, v]) => [k, v.size]).sort((a, b) => b[1] - a[1])),
+      list
+    };
   }
 
   // Hook regexes for a run: the base set plus a preset's extraHooks
@@ -610,6 +680,7 @@
     if (s.curated && s.has_page_id && !s.pages_of) add('pages_of', 'Собрать все объявления конкурентов (--pages-of)', 'Поиск по словам видит у конкурента только объявления с этими словами, обычно в 3-4 раза меньше, чем у него есть.', 'python scrape.py --pages-of <срез> --out <новая папка>', { needs: 'только по просьбе пользователя: новые запросы к Meta' });
     if (s.blocked) add('resume', 'Дособрать запросы, которые не успели', 'Meta остановила сбор (капча или окно входа): в срезе ' + (s.queries || 0) + ' запросов, ещё ' + (s.queries_remaining || 0) + ' не выполнены.', 'Подождать несколько часов, затем запустить только оставшиеся запросы из run.json (queries_remaining) с --delay 6 и больше, в отдельную папку; обхода капчи нет.', { urgent: true });
     if (s.rate_limited > 0) add('rate_limited', 'Лимит Meta по ' + s.rate_limited + ' из ' + s.queries + ' запросов', 'По этим запросам собрана только первая партия (~30 объявлений), а не всё, что показывает Библиотека.', 'Повторить сбор позже или собрать в браузерном режиме (references/browser-mode.md); лимит не обходить.');
+    if (s.ig_unchecked > 0) add('profiles', 'Проверить шапки профилей Instagram', 'Реклама ' + s.ig_profiles + ' профилей Instagram ведёт в профиль (не проверено ' + s.ig_unchecked + '): воронка часто идёт дальше по ссылке в шапке (Telegram-канал или бот, закрытая группа, сайт, Taplink). Без этого «Instagram-профиль» выглядит конечной точкой.', 'node profiles.js list <срез>, открыть профили в браузере, ссылки из шапки записать: node profiles.js set <срез> <ник> --link <url> (или --status no_links / private / login_wall).', { needs: curateFirst || 'только с согласия пользователя: открывает Instagram в браузере' });
     if (!s.sites) add('sites', 'Проверить сайты лидеров', 'Неизвестно, совпадает ли обещание в рекламе с посадочной страницей и какие цены на сайтах.', 'python check_sites.py <срез> --top 5', { needs: 'только по просьбе пользователя: открывает сторонние сайты' });
     if (!s.client) add('brief', 'Бриф клиента, затем гипотезы и план теста', 'Гипотезы пишутся под конкретного клиента: без client.json неизвестно, что он может честно обещать.', 'До 5 вопросов клиенту, client.json (для услуг client.service.example.json), node client_fit.js <срез>.');
     else if (!s.hypotheses) add('hypotheses', 'Гипотезы объявлений по брифу', 'Бриф есть, гипотез ещё нет.', 'Записать hypotheses.json по правилам SKILL.md, затем node lint_hypotheses.js <срез>.');
@@ -1861,7 +1932,7 @@
   const installResult = installBrowser();
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { ctaLabel, CTA_LABELS, geoCheck, HOOK_PATTERNS, payerDiffers, pick, domainOf, resultCountOf, buildQueries, firstNonEmptyCard, normalizeAd, classifyDoor, buildReport, toCsv, parseCsv, diffSnapshots, siteFacts, compareAdVsSite, isTrackerLink, earlyProducts, queryMatch, checkClientFit, serviceEconomics, lintHypotheses, checkFacts, metricValue, prioritizeHypotheses, planTests, applyCuration, queryStats, currencyForCountry, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, queryLang, isEuCountry, pickEuAds, parseEuDetails, euSummary, strengthOf, CREATIVE_TAGS, creativeMedia, selectCreatives, lintCreatives, creativesSummary, videoFramePlan, aspectOf };
+    module.exports = { igHandleOf, nextStepDoor, profileFunnel, ctaLabel, CTA_LABELS, geoCheck, HOOK_PATTERNS, payerDiffers, pick, domainOf, resultCountOf, buildQueries, firstNonEmptyCard, normalizeAd, classifyDoor, buildReport, toCsv, parseCsv, diffSnapshots, siteFacts, compareAdVsSite, isTrackerLink, earlyProducts, queryMatch, checkClientFit, serviceEconomics, lintHypotheses, checkFacts, metricValue, prioritizeHypotheses, planTests, applyCuration, queryStats, currencyForCountry, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, queryLang, isEuCountry, pickEuAds, parseEuDetails, euSummary, strengthOf, CREATIVE_TAGS, creativeMedia, selectCreatives, lintCreatives, creativesSummary, videoFramePlan, aspectOf };
   }
 
   return installResult;

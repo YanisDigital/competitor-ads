@@ -14,7 +14,7 @@
 //   node report.js out/ecom-dropship-us/2026-09-30 [preset-id]
 const fs = require('fs');
 const path = require('path');
-const { CTA_LABELS, geoCheck, parseCsv, buildReport, classifyDoor, applyCuration, queryStats, snapshotWarnings, nextSteps, currencyForCountry, euSummary, creativesSummary, isEuCountry, queryMatch } = require('./collector.js');
+const { CTA_LABELS, geoCheck, parseCsv, buildReport, classifyDoor, applyCuration, queryStats, snapshotWarnings, nextSteps, currencyForCountry, euSummary, creativesSummary, isEuCountry, queryMatch, profileFunnel } = require('./collector.js');
 
 const readJson = f => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null);
 
@@ -126,6 +126,9 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
   const manifest = readJson(path.join(dir, 'creatives', 'manifest.json'));
   const visuals = manifest ? creativesSummary(rows, readJson(path.join(dir, 'creatives.json')), manifest, { now: ts, longDays: opts.longDays }) : null;
   const report = buildReport(rows, opts);
+  // The bios of the Instagram profiles the ads lead to (profiles.json, written by profiles.js): where the funnel goes next.
+  const funnel = profileFunnel(rows, readJson(path.join(dir, 'profiles.json')));
+  if (funnel) report.profile_funnel = funnel; // no profile doors: the report stays as before
   const warnings = snapshotWarnings({ advertisers: report.advertisers, queryStats: stats, ts, preset, stoppedAds: report.stopped.ads,
     curated: !!curation, geo, currencyUnknown: currencyUnknown ? meta.country : '', dominant: report.dominant, curation: curation ? { criterion: cur.criterion, confirmed: cur.confirmed, types_kept: cur.types_kept } : null, activeAds: report.status_counts.active, queryCheck: report.query_check,
     blocked: meta.blocked || '', queriesDone: (meta.queries || []).length, queriesPlanned: meta.queries_planned })
@@ -141,6 +144,7 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
     preset: !!niche.preset_id, niche: niche.niche_file, pages_of: !!meta.pages_of,
     rate_limited: (meta.rate_limited_queries || []).length, queries: (meta.queries || []).length,
     blocked: !!meta.blocked, queries_remaining: (meta.queries_remaining || []).length,
+    ig_profiles: report.profile_funnel ? report.profile_funnel.profiles : 0, ig_unchecked: report.profile_funnel ? report.profile_funnel.unchecked : 0,
     empty_market: !!curation && report.advertisers <= 2
   });
   return { report, doors, query_match, rows, geo: geo && { terms: geo.terms, only: !!geo.only, pages: geo.pages }, query_stats: stats, warnings, eu, visuals, next_steps,

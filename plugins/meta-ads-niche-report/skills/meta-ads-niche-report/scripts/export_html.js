@@ -176,6 +176,19 @@ function buildHtml(m) {
     (p.local ? chip('локальный', 'warn') : '') + (p.platform ? chip('платформа', 'warn') : '') + (p.out_of_niche ? p.out_of_niche.map(f => chip('вне ниши: ' + f, 'warn')).join('') : '')
   ])));
 
+  const pf = r.profile_funnel;
+  if (pf && pf.profiles) {
+    const STATUS = { ok: 'ссылки есть', no_links: 'ссылок нет', private: 'закрытый профиль', not_found: 'профиля нет', login_wall: 'не открылся без входа', unchecked: 'не проверено' };
+    const short = u => { try { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname).replace(/\/$/, '').slice(0, 60); } catch (e) { return String(u).slice(0, 60); } };
+    out.push('<h2>Куда ведёт профиль Instagram</h2><p class="mut">Рекламодателей, чья реклама ведёт в профиль Instagram: ' + esc(pf.advertisers) + ' (объявлений: ' + esc(pf.ads) + '). Воронка часто идёт дальше по ссылке в шапке профиля: Telegram-канал или бот, закрытая группа, сайт, мультиссылка (Taplink, Linktree). Проверено профилей: ' + esc(pf.checked) + ', всего профилей: ' + esc(pf.profiles) + (pf.ads_without_handle ? '; объявлений, ведущих на instagram.com без ника: ' + esc(pf.ads_without_handle) : '') + (pf.bio_hint_ads ? '; объявлений, где сам текст зовёт по ссылке в шапке: ' + esc(pf.bio_hint_ads) : '') + '. Шапка читается на дату проверки и может меняться.</p>');
+    const nb = Object.entries(pf.next_by_advertiser || {});
+    if (nb.length) out.push('<div class="grid">' + bars('Что дальше после профиля (рекламодателей)', nb, pf.advertisers) + '</div>');
+    out.push(table(['Профиль', 'Рекламодатель', 'Объявл.', 'Шапка', 'Ссылки из шапки', 'Дальше'], pf.list.map(p => [
+      link(p.url, '@' + p.handle), esc(p.pages.join(', ')), esc(p.ads), esc(STATUS[p.status] || p.status) + (p.checked ? ' <span class="mut">(' + esc(p.checked) + ')</span>' : '') + (p.note ? '<br><span class="mut">' + esc(p.note) + '</span>' : ''),
+      p.links.map(l => (/^Трекер/.test(l.door) ? esc(short(l.url)) : link(cleanUrl(l.url), short(l.url)))).join('<br>'), esc(p.next.join(', '))
+    ])));
+  }
+
   if (cur && (cur.disputed || []).length) {
     out.push('<h2>Спорные рекламодатели (не учтены)</h2><p class="mut">По объявлениям не определить, конкурент ли это (смешанный ассортимент, сервис рядом с продажей). В цифры отчёта они не вошли; решение за вами.</p>');
     out.push(table(['Страница', 'Объявл.', 'Активных', 'Почему спорный', 'Пример текста'], cur.disputed.map(d => [esc(d.page), esc(d.ads), esc(d.active), esc(d.why), esc(d.sample)])));

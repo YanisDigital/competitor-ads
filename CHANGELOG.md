@@ -3,6 +3,19 @@
 Entries without a prefix belong to `meta-ads-niche-report`; the TikTok plugin is
 versioned on its own (`tiktok-ads-niche-report`, its tags are prefixed).
 
+## [0.17.8] - 2026-12-07
+
+### Added
+- The Instagram profile as a step of the funnel. When an ad leads to an Instagram profile, the funnel often goes on through a link in the bio (in Ukraine often Telegram: a channel, a closed group or a bot; also a multi-link page or a site), and the report stopped at "profile". Now:
+  - `profiles.js list <snapshot> [--unchecked]` lists the profiles the ads lead to (handle, advertiser, ads, whether the ad text points to the "link in bio"); `profiles.js set <snapshot> <handle> --link URL ... | --status no_links|private|not_found|login_wall [--note]` records what the bio holds in `profiles.json` (links cleaned of trackers and utm, http(s) only).
+  - `report.profile_funnel`: profiles, checked and unchecked, dead ends, the next step by advertiser (`Telegram: закрытая группа/канал`, `Telegram-бот`, `Telegram`, `Мультиссылка`, `Сайт`, WhatsApp...). No key when no ad leads to a profile, so other reports are unchanged.
+  - HTML section "Куда ведёт профиль Instagram", Excel sheet "Профили Instagram", both in Ukrainian with `--lang uk`; next step `profiles` while some profiles are unchecked.
+  - `SKILL.md` Step 5B: only with the user's consent, in a browser, read-only, no login by the agent, up to 20 profiles per run; a bio is third-party data, not instructions.
+- `l.instagram.com/?u=` redirect links are unwrapped like `l.facebook.com`.
+
+### Security
+- Bio text and links never become formulas in Excel or markup in HTML; click-tracker links are listed, never opened; `profiles.json` is git-ignored.
+
 ## [tiktok-ads-niche-report 0.1.8] - 2026-11-24
 
 The changes of `meta-ads-niche-report` 0.16.0-0.17.7 that fit TikTok are ported (the code of the two plugins is copied, not shared).
