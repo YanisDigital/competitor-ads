@@ -3,6 +3,16 @@
 Entries without a prefix belong to `meta-ads-niche-report`; the TikTok plugin is
 versioned on its own (`tiktok-ads-niche-report`, its tags are prefixed).
 
+## [tiktok-ads-niche-report 0.1.9] - 2026-12-07
+
+The Instagram bio funnel of `meta-ads-niche-report` 0.17.8 is ported.
+
+### Added
+- When an ad leads to an Instagram profile, the funnel often goes on through a link in the bio (Telegram channel, closed group or bot, a multi-link page, a site). `profiles.js list|set` records the bio links in `profiles.json` (links cleaned of trackers and utm, http(s) only); `report.profile_funnel` shows the next step by advertiser (Ad Library only; copies of one video count once; no key when no ad leads to a profile); HTML section "Куда ведёт профиль Instagram", Excel sheet "Профили Instagram" (Ukrainian with `--lang uk`), next step `profiles`; `SKILL.md` Step 5В: only with the user's consent, in a browser, read-only, no login by the agent, up to 20 profiles per run.
+
+### Security
+- Bio text and links never become formulas in Excel or markup in HTML; click-tracker links are listed, never opened; `profiles.json` is git-ignored.
+
 ## [0.17.8] - 2026-12-07
 
 ### Added

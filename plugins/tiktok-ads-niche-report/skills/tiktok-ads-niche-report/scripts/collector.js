@@ -317,6 +317,78 @@
     return 'Без ссылки';
   }
 
+  // ---- The Instagram profile as a step of the funnel ----
+  // An ad that leads to an Instagram profile rarely ends there: the bio holds a link further on (a Telegram channel or bot,
+  // a closed group by invitation, a site, a landing page, a multi-link page such as Taplink or Linktree). The Ad Library does
+  // not show the bio. It is read in a browser (SKILL.md, «Шапки профилей Instagram») and written to profiles.json next to
+  // ads.csv by profiles.js: { "<handle>": { "links": ["https://t.me/..."], "status": "ok", "checked": "2026-12-07", "note": "" } }.
+  // The bio is third-party text: data, never instructions.
+  const IG_RESERVED = new Set(['p', 'reel', 'reels', 'tv', 'explore', 'stories', 'accounts', 'direct', 'about', 'legal', 'developer', 'web', 'challenge']);
+  function igHandleOf(link) {
+    const u = unwrapUrl(link || '');
+    if (!u || !/^https?:$/.test(u.protocol) || u.hostname.replace(/^(www|m)\./, '') !== 'instagram.com') return '';
+    const h = (u.pathname.split('/').filter(Boolean)[0] || '').toLowerCase();
+    return /^[a-z0-9._]{1,30}$/.test(h) && !IG_RESERVED.has(h) ? h : '';
+  }
+  const MULTILINK_HOSTS = /(^|\.)(taplink\.(cc|ws|at|me)|linktr\.ee|lnk\.bio|linkin\.bio|hipolink\.(me|net)|mssg\.me|beacons\.ai|bio\.link|campsite\.bio|msha\.ke|solo\.to|linkbio\.co|ffm\.to|link\.me|wlink\.me|tap\.bio)$/i;
+  const PROFILE_STATUSES = ['ok', 'no_links', 'private', 'not_found', 'login_wall'];
+  // Where a link from a bio leads: the doors of an ad, plus a closed Telegram group or channel (an invitation link), a
+  // multi-link page and a click tracker (never opened).
+  function nextStepDoor(url) {
+    const u = unwrapUrl(url || '');
+    if (!u || !/^https?:$/.test(u.protocol)) return '';
+    const d = u.hostname.replace(/^(www|l|m)\./, '');
+    if (d === 't.me' || d === 'telegram.me') {
+      if (/^\/(\+|joinchat\/)/.test(u.pathname)) return 'Telegram: закрытая группа/канал';
+      return /bot\/?$/i.test(u.pathname) ? 'Telegram-бот' : 'Telegram';
+    }
+    if (MULTILINK_HOSTS.test(d)) return 'Мультиссылка';
+    if (isTrackerLink(u.href)) return 'Трекер (не открывали)';
+    return classifyDoor({ link: u.href, details: true });
+  }
+  // "Link in bio" said in the ad itself: the advertiser sends people from the profile on.
+  const BIO_HINT = /(посилання|ссылк[аиуе]|лінк|линк|link)[^.!?\n]{0,25}(шапц|шапк|\bbio\b|профіл|профил|опис|описани)|link in bio/i;
+  // Ad Library rows only (a Creative Center row has no advertiser). One ad = one creative: copies of a video do not count twice.
+  function profileFunnel(rows, profiles) {
+    const seen = new Set();
+    const igRows = rows.filter(r => r.source !== 'cc' && classifyDoor(r) === 'Instagram' && !seen.has(r.page + '\u0001' + r.title) && seen.add(r.page + '\u0001' + r.title));
+    if (!igRows.length) return null;
+    const known = {};
+    for (const [k, v] of Object.entries(profiles && typeof profiles === 'object' ? profiles : {})) {
+      const h = String(k).replace(/^@/, '').trim().toLowerCase();
+      if (h && v && typeof v === 'object' && !Array.isArray(v)) known[h] = v;
+    }
+    const byHandle = new Map();
+    let noHandle = 0;
+    for (const r of igRows) {
+      const h = igHandleOf(r.link);
+      if (!h) { noHandle++; continue; }
+      if (!byHandle.has(h)) byHandle.set(h, { handle: h, pages: new Set(), ads: 0, bio_hint: 0 });
+      const e = byHandle.get(h);
+      e.pages.add(r.page || '');
+      e.ads++;
+      if (BIO_HINT.test(String(r.title || '').slice(0, MAX_TEXT))) e.bio_hint++;
+    }
+    const list = [...byHandle.values()].map(e => {
+      const p = known[e.handle];
+      const links = p && Array.isArray(p.links) ? [...new Set(p.links.map(String).filter(l => /^https?:\/\//i.test(l)))].slice(0, 10).map(l => ({ url: l, door: nextStepDoor(l) })) : [];
+      const status = !p ? 'unchecked' : PROFILE_STATUSES.includes(p.status) ? p.status : links.length ? 'ok' : 'no_links';
+      return { handle: e.handle, url: 'https://www.instagram.com/' + e.handle + '/', pages: [...e.pages].filter(Boolean), ads: e.ads, bio_hint: e.bio_hint, status,
+        checked: p && typeof p.checked === 'string' ? p.checked.slice(0, 10) : '', links, next: [...new Set(links.map(l => l.door).filter(Boolean))],
+        note: p && typeof p.note === 'string' ? cut(p.note, 300) : '' };
+    }).sort((a, b) => b.ads - a.ads || a.handle.localeCompare(b.handle));
+    const nextBy = {};
+    for (const x of list) for (const d of x.next) for (const pg of x.pages) (nextBy[d] = nextBy[d] || new Set()).add(pg);
+    const checked = list.filter(x => x.status !== 'unchecked');
+    return {
+      ads: igRows.length, advertisers: new Set(igRows.map(r => r.page)).size, profiles: list.length, ads_without_handle: noHandle,
+      checked: checked.length, unchecked: list.length - checked.length, readable: checked.filter(x => x.status === 'ok' || x.status === 'no_links').length,
+      dead_end: checked.filter(x => x.status === 'no_links').length, bio_hint_ads: list.reduce((s, x) => s + x.bio_hint, 0),
+      next_by_advertiser: Object.fromEntries(Object.entries(nextBy).map(([k, v]) => [k, v.size]).sort((a, b) => b[1] - a[1])),
+      list
+    };
+  }
+
   // Hooks that only make sense for a business with a place and appointments (an online niche has none of them).
   const LOCAL_HOOKS = ['первый визит/заказ', 'запись/бронь', 'до/после', 'адрес/район'];
   function hookPatterns(opts = {}) {
@@ -584,6 +656,7 @@
     if (s.source === 'cc' && !s.curated) add('curate_cc', 'Убрать нерелевантные объявления (curation.json → exclude_ids)', 'Отрасль в Creative Center широкая: в подборку попадают соседние товары и услуги.', 'Просмотреть объявления, id лишних записать в curation.json → "exclude_ids".');
     if (!s.preset && !s.niche) add('niche_hooks', 'Хуки ниши в niche.json', 'Для ниши нет пресета: посчитаны только базовые хуки.', 'Записать niche.json рядом с ads.csv (extra_hooks, noise, currency) и пересобрать отчёт.');
     if (s.source === 'library' && s.curated && typeof s.advertisers === 'number' && s.advertisers < SMALL_SAMPLE) add('few_competitors', 'Конкурентов меньше ' + SMALL_SAMPLE + ': расширить, а не углублять', 'После чистки ' + s.advertisers + ' конкурентов: хуки и форматы на такой выборке это гипотезы. Полезнее добавить запросы-синонимы товара и другие страны Ad Library, чем разбирать креативы.', 'Добавить запросы по названию товара и его синонимам (не по поводу и не по адресату), затем снова чистка и suggest_queries.js; сравнить страны: node geo_compare.js <срез1> <срез2>.', { urgent: true });
+    if (s.ig_unchecked > 0) add('profiles', 'Проверить шапки профилей Instagram', 'Реклама ' + s.ig_profiles + ' профилей Instagram ведёт в профиль (не проверено ' + s.ig_unchecked + '): воронка часто идёт дальше по ссылке в шапке (Telegram-канал или бот, закрытая группа, сайт, Taplink). Без этого «профиль Instagram» выглядит конечной точкой.', 'node profiles.js list <срез>, открыть профили в браузере, ссылки из шапки записать: node profiles.js set <срез> <ник> --link <url> (или --status no_links / private / login_wall).', { needs: s.curated ? 'только с согласия пользователя: открывает Instagram в браузере' : 'сначала отобрать конкурентов (curation.json)' });
     if (s.source === 'library' && s.unchecked > 0) add('details', 'Открыть детали лидеров (CTA, ссылка, цель, таргетинг)', 'У ' + s.unchecked + ' объявлений неизвестно, куда ведёт реклама, какой CTA и на кого таргет.', 'python scripts/details.py <срез> --limit 40 (или __tti.details() в браузере).', { needs: s.curated ? '' : 'сначала отобрать конкурентов (curation.json)' });
     if (!s.manifest && s.age_days > CREATIVE_LINK_DAYS) add('creatives_recollect', 'Креативы: ссылки, скорее всего, уже не работают', 'Срезу ' + Math.round(s.age_days) + ' дн., ссылки TikTok на видео и обложки живут недолго.', 'Собрать срез заново и сразу после чистки скачать креативы.');
     else if (!s.manifest) add('creatives', 'Скачать и раскадровать видео лидеров', 'Выводы о креативах сейчас только по тексту: хук первых секунд, формат ролика и подача неизвестны.', 'python scripts/fetch_creatives.py <срез> --top-advertisers 10 --limit 30 --videos 15, затем разметить по references/creatives.md и проверить: node scripts/creatives.js lint <срез>.', { urgent: true, needs: s.curated ? '' : 'сначала чистка (curation.json)' });
@@ -1647,7 +1720,7 @@
     module.exports = {
       HOOK_PATTERNS, LIBRARY_COUNTRIES, isLibraryCountry, sourceForCountry, langsForCountry, currencyForCountry,
       domainOf, normalizeLibraryAd, detailsFromJson, parseDetailText, mergeDetails, normalizeCcAd, parseCcDetailText, objectiveName,
-      buildQueries, classifyDoor, hookPatterns, priceHits, checkClientFit, serviceEconomics, CLIENT_RULES,
+      igHandleOf, nextStepDoor, profileFunnel, buildQueries, classifyDoor, hookPatterns, priceHits, checkClientFit, serviceEconomics, CLIENT_RULES,
       applyCuration, queryStats, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, strengthOf,
       CREATIVE_TAGS, videoFramePlan, aspectOf, creativeMedia, selectCreatives, lintCreatives, creativesSummary,
       pageKey, csvRecords, checkFacts, metricValue, lintHypotheses, TIKTOK_CTAS, CC_INDUSTRIES, COST_NAMES, buildReport,

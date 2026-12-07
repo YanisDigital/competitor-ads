@@ -192,6 +192,18 @@ function buildHtml(m) {
       link(p.library_url, p.page), ...(hasTypes ? [esc(types[p.page] || '')] : []), esc(p.tt_handle ? '@' + p.tt_handle + (p.tt_followers ? ' · ' + p.tt_followers : '') : ''),
       esc(p.ads), esc(p.active_ads), esc(p.longest_run_days), esc(p.reach_max), esc(p.doors), p.landing ? extLink(p.landing, p.sites) : (p.sites ? domainLinks(p.sites) : esc(p.tracker ? 'через трекер кликов' : ''))
     ])));
+    const pf = r.profile_funnel;
+    if (pf && pf.profiles) {
+      const STATUS = { ok: 'ссылки есть', no_links: 'ссылок нет', private: 'закрытый профиль', not_found: 'профиля нет', login_wall: 'не открылся без входа', unchecked: 'не проверено' };
+      const short = u => { try { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname).replace(/\/$/, '').slice(0, 60); } catch (e) { return String(u).slice(0, 60); } };
+      out.push('<h2>Куда ведёт профиль Instagram</h2><p class="mut">Рекламодателей, чья реклама ведёт в профиль Instagram: ' + esc(pf.advertisers) + ' (объявлений: ' + esc(pf.ads) + '). Воронка часто идёт дальше по ссылке в шапке профиля: Telegram-канал или бот, закрытая группа, сайт, мультиссылка (Taplink, Linktree). Проверено профилей: ' + esc(pf.checked) + ', всего профилей: ' + esc(pf.profiles) + (pf.ads_without_handle ? '; объявлений, ведущих на instagram.com без ника: ' + esc(pf.ads_without_handle) : '') + (pf.bio_hint_ads ? '; объявлений, где сам текст зовёт по ссылке в шапке: ' + esc(pf.bio_hint_ads) : '') + '. Шапка читается на дату проверки и может меняться.</p>');
+      const nb = Object.entries(pf.next_by_advertiser || {});
+      if (nb.length) out.push('<div class="grid">' + bars('Что дальше после профиля (рекламодателей)', nb, pf.advertisers) + '</div>');
+      out.push(table(['Профиль', 'Рекламодатель', 'Объявл.', 'Шапка', 'Ссылки из шапки', 'Дальше'], pf.list.map(p => [
+        link(p.url, '@' + p.handle), esc(p.pages.join(', ')), esc(p.ads), esc(STATUS[p.status] || p.status) + (p.checked ? ' <span class="mut">(' + esc(p.checked) + ')</span>' : '') + (p.note ? '<br><span class="mut">' + esc(p.note) + '</span>' : ''),
+        p.links.map(l => (/^Трекер/.test(l.door) ? esc(short(l.url)) : link(cleanUrl(l.url), short(l.url)))).join('<br>'), esc(p.next.join(', '))
+      ])));
+    }
     if ((r.longrun || []).length) {
       out.push('<h2>Долгожители</h2><p class="mut">Дольше всего показывались (первый–последний показ); не больше 2 на рекламодателя. Долгий показ — сильный сигнал, но не гарантия эффективности. «Копий» — сколько раз рекламодатель загрузил этот же текст.</p>');
       out.push(table(['Рекламодатель', 'Дней', 'Активно', 'Копий', 'Охват', 'Цель', 'Куда', 'Текст'], r.longrun.map(l => [esc(l.page), esc(l.run_days), l.active ? 'да' : 'нет', esc(l.copies), esc(l.reach), esc(l.objective), esc(l.door), link(l.url, l.text)])));

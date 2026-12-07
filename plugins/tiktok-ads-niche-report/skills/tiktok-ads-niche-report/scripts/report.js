@@ -101,6 +101,9 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
   const manifest = readJson(path.join(dir, 'creatives', 'manifest.json'));
   const visuals = manifest ? C.creativesSummary(rows, readJson(path.join(dir, 'creatives.json')), manifest, { longDays: opts.longDays, country: opts.country }) : null;
   const report = C.buildReport(rows, opts);
+  // Where an Instagram profile leads next (profiles.json from profiles.js); no key when no ad leads to a profile.
+  const funnel = source === 'library' ? C.profileFunnel(rows, readJson(path.join(dir, 'profiles.json'))) : null;
+  if (funnel) report.profile_funnel = funnel;
   // Details are counted per unique creative: copies of one video share them.
   const creatives = C.uniqueTexts(rows.filter(r => r.source === 'library')).uniqRows;
   const unchecked = creatives.filter(r => !r.details).length;
@@ -117,6 +120,7 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
     client: has('client.json') || fs.existsSync(path.join(path.dirname(path.resolve(dir)), 'client.json')),
     hypotheses: has('hypotheses.json'), lint: has('hypotheses_lint.json'), plan: has('test_plan.json'), sites: has('sites.json'), diff: has('diff.json'), preset: !!niche.preset_id, niche: niche.niche_file,
     cc_details: source === 'cc' && rows.some(r => r.details), library_country: C.isLibraryCountry(meta.country),
+    ig_profiles: report.profile_funnel ? report.profile_funnel.profiles : 0, ig_unchecked: report.profile_funnel ? report.profile_funnel.unchecked : 0,
     blocked: !!meta.blocked, queries: (meta.queries || []).length, queries_remaining: (meta.queries_remaining || []).length,
     empty_market: !!curation && source === 'library' && report.advertisers <= 2
   });

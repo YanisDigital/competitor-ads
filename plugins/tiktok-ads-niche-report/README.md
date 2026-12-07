@@ -33,6 +33,10 @@ competitors do.
 - Who advertises (with their TikTok account and followers), how long their ads
   ran, reach, where the ads lead (site, app, lead form, TikTok Shop, messages),
   objectives, CTAs and targeting.
+- Where an Instagram profile leads next: with your consent Claude reads the bio
+  links of the profiles the ads lead to (read-only, no login by the agent, up to
+  20 per run) and shows the next step of the funnel: Telegram, a closed group, a
+  bot, a multi-link page or a site (`profiles.js`).
 - Hooks and prices counted on **unique videos** (advertisers upload one video
   dozens of times; 189 ads can be 15 advertisers), with a strength label per
   hook (strong / moderate / weak) and the copies of a video shown as scaling.

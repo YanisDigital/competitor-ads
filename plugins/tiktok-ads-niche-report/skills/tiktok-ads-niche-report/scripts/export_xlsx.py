@@ -217,6 +217,22 @@ def main() -> None:
         sheet("Долгожители", ["Рекламодатель", "Дней показа", "Активно", "Копий", "Охват", "Цель", "Куда ведёт", "Текст"],
               [[x["page"], x["run_days"], "да" if x["active"] else "нет", x["copies"], x["reach"], x["objective"], x["door"], x["text"]] for x in lr],
               [28, 10, 8, 8, 10, 16, 14, 80], {8: lambda k: lr[k]["url"]})
+        # Instagram profiles the ads lead to and the links of their bios (profiles.json, written by profiles.js).
+        pf = r.get("profile_funnel") or {}
+        if pf.get("profiles"):
+            status_ru = {"ok": "ссылки есть", "no_links": "ссылок нет", "private": "закрытый профиль", "not_found": "профиля нет",
+                         "login_wall": "не открылся без входа", "unchecked": "не проверено"}
+            plist = pf.get("list", [])
+            # bio links are third-party: plain text (sheet() keeps it out of formulas), no hyperlink; only our profile URL is a link
+            wig = sheet("Профили Instagram", ["Профиль", "Рекламодатель", "Объявлений", "Шапка", "Проверено", "Ссылки из шапки", "Дальше", "Заметка"],
+                        [[p["url"], ", ".join(p["pages"]), p["ads"], status_ru.get(p["status"], p["status"]), p["checked"],
+                          "\n".join(l["url"] for l in p["links"]), ", ".join(p["next"]), p["note"]] for p in plist],
+                        [40, 36, 12, 22, 12, 60, 30, 40], {1: lambda k: plist[k]["url"]})
+            nb = ", ".join(f"{k} {v}" for k, v in (pf.get("next_by_advertiser") or {}).items())
+            text(wig.cell(row=len(plist) + 3, column=1), (
+                f"Рекламодателей, чья реклама ведёт в профиль Instagram: {pf['advertisers']} (объявлений: {pf['ads']}). Проверено профилей: {pf['checked']}, всего профилей: {pf['profiles']}"
+                ". Воронка часто идёт дальше по ссылке в шапке (Telegram, закрытая группа, сайт, мультиссылка). Шапка читается на дату проверки."
+                + (f" Дальше после профиля (рекламодателей): {nb}." if nb else "")))
         t = r.get("targeting") or {}
         if t.get("ads_with_details"):
             trows = [["Объявлений с деталями", t["ads_with_details"]]] + [["Возраст " + k, v] for k, v in (t.get("age_bands") or {}).items()]
