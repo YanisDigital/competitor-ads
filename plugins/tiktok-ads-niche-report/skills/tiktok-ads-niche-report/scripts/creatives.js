@@ -35,7 +35,7 @@ if (cmd === 'select') {
   }
   const snap = loadSnapshot(dir);
   const types = listFlag('--types');
-  const typeOf = (snap.meta.curation && snap.meta.curation.types) || {};
+  const typeOf = (snap.meta.curation && snap.meta.curation.types) || Object.create(null);
   if (types.length && !snap.rows.some(r => types.some(t => String(typeOf[r.page] || '').trim().toLowerCase() === t.trim().toLowerCase()))) {
     console.error('--types: no advertiser with such a type in curation.json. Known types: ' + [...new Set(Object.values(typeOf))].join(', '));
     process.exit(2);

@@ -17,10 +17,14 @@ parties, so the interesting problems are:
 - a hostile ad text or page that hangs a regular expression (ReDoS) or breaks out of the HTML or Excel
   report (script injection, formula injection);
 - downloads from hosts other than the ad platforms' own media CDNs, or unbounded downloads;
-- personal data kept or published by mistake (payer and beneficiary names, client briefs).
+- personal data kept or published by mistake (payer and beneficiary names, client briefs, phone numbers or
+  emails in the notes on Instagram bios);
+- a page name or an Instagram handle that reads a built-in object key (`constructor`, `__proto__`) instead of data.
 
 ## Design rules
 
 No login, no cookies of other people, no bypass of captchas or bot protection, no proxies. Ad-click
 tracking links are never opened. Collected data stays in `out/` on your machine and is not part of the
-repository. Details: `CHANGELOG.md`, sections "Security".
+repository. Instagram bios (the profiles the ads lead to) are read only with the user's consent, in a
+browser, read-only and without the agent logging in; their links are kept in `profiles.json` next to the
+snapshot (git-ignored). Details: `CHANGELOG.md`, sections "Security".

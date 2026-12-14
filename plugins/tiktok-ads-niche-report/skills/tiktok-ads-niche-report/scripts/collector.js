@@ -349,11 +349,18 @@
   // "Link in bio" said in the ad itself: the advertiser sends people from the profile on.
   const BIO_HINT = /(посилання|ссылк[аиуе]|лінк|линк|link)[^.!?\n]{0,25}(шапц|шапк|\bbio\b|профіл|профил|опис|описани)|link in bio/i;
   // Ad Library rows only (a Creative Center row has no advertiser). One ad = one creative: copies of a video do not count twice.
+  // A profile note is written by Claude from a third-party bio: phone numbers and emails are cut out (people's contacts
+  // do not belong in a report that is shared). Bounded patterns: a hostile note cannot hang them.
+  const NOTE_EMAIL = /[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}/g;
+  const NOTE_PHONE = /\+?\d[\d\s().-]{7,18}\d/g;
+  function scrubNote(note) {
+    return String(note || '').replace(NOTE_EMAIL, '[email]').replace(NOTE_PHONE, m => ((m.match(/\d/g) || []).length >= 9 ? '[телефон]' : m));
+  }
   function profileFunnel(rows, profiles) {
     const seen = new Set();
     const igRows = rows.filter(r => r.source !== 'cc' && classifyDoor(r) === 'Instagram' && !seen.has(r.page + '\u0001' + r.title) && seen.add(r.page + '\u0001' + r.title));
     if (!igRows.length) return null;
-    const known = {};
+    const known = Object.create(null); // a handle such as "constructor" is a valid Instagram name, not a key of Object.prototype
     for (const [k, v] of Object.entries(profiles && typeof profiles === 'object' ? profiles : {})) {
       const h = String(k).replace(/^@/, '').trim().toLowerCase();
       if (h && v && typeof v === 'object' && !Array.isArray(v)) known[h] = v;
@@ -375,7 +382,7 @@
       const status = !p ? 'unchecked' : PROFILE_STATUSES.includes(p.status) ? p.status : links.length ? 'ok' : 'no_links';
       return { handle: e.handle, url: 'https://www.instagram.com/' + e.handle + '/', pages: [...e.pages].filter(Boolean), ads: e.ads, bio_hint: e.bio_hint, status,
         checked: p && typeof p.checked === 'string' ? p.checked.slice(0, 10) : '', links, next: [...new Set(links.map(l => l.door).filter(Boolean))],
-        note: p && typeof p.note === 'string' ? cut(p.note, 300) : '' };
+        note: p && typeof p.note === 'string' ? cut(scrubNote(p.note), 300) : '' };
     }).sort((a, b) => b.ads - a.ads || a.handle.localeCompare(b.handle));
     const nextBy = {};
     for (const x of list) for (const d of x.next) for (const pg of x.pages) (nextBy[d] = nextBy[d] || new Set()).add(pg);
@@ -550,8 +557,9 @@
     const includeSet = include ? new Set(Object.keys(include).map(N)) : null;
     const excludeSet = new Set((Array.isArray(c.exclude) ? c.exclude : []).map(N));
     const excludeIds = new Set(Array.isArray(c.exclude_ids) ? c.exclude_ids.map(String) : []);
-    const types = { ...(c.types || {}), ...(include || {}) };
-    for (const [k, v] of Object.entries({ ...types })) for (const r of rows) if (N(r.page) === N(k) && !(r.page in types)) types[r.page] = v;
+    // Page names are third-party text: a page called "constructor" or "toString" must not read a key of Object.prototype.
+    const types = Object.assign(Object.create(null), c.types || {}, include || {});
+    for (const [k, v] of Object.entries({ ...types })) for (const r of rows) if (N(r.page) === N(k) && !Object.hasOwn(types, r.page)) types[r.page] = v;
     const keep = r => !excludeIds.has(String(r.id)) && !excludeSet.has(N(r.page)) && (!includeSet || includeSet.has(N(r.page)));
     const kept = rows.filter(keep);
     const present = new Set(rows.map(r => N(r.page)));
@@ -1720,7 +1728,7 @@
     module.exports = {
       HOOK_PATTERNS, LIBRARY_COUNTRIES, isLibraryCountry, sourceForCountry, langsForCountry, currencyForCountry,
       domainOf, normalizeLibraryAd, detailsFromJson, parseDetailText, mergeDetails, normalizeCcAd, parseCcDetailText, objectiveName,
-      igHandleOf, nextStepDoor, profileFunnel, buildQueries, classifyDoor, hookPatterns, priceHits, checkClientFit, serviceEconomics, CLIENT_RULES,
+      igHandleOf, nextStepDoor, profileFunnel, scrubNote, buildQueries, classifyDoor, hookPatterns, priceHits, checkClientFit, serviceEconomics, CLIENT_RULES,
       applyCuration, queryStats, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, strengthOf,
       CREATIVE_TAGS, videoFramePlan, aspectOf, creativeMedia, selectCreatives, lintCreatives, creativesSummary,
       pageKey, csvRecords, checkFacts, metricValue, lintHypotheses, TIKTOK_CTAS, CC_INDUSTRIES, COST_NAMES, buildReport,

@@ -154,7 +154,7 @@ function buildHtml(m) {
   const warnings = m.warnings || [];
   if (m.analysis) out.push('<h2>Выводы</h2><section class="card analysis">' + mdToHtml(m.analysis) + '</section>');
   if (warnings.length) out.push(`<h2>Предупреждения</h2>${warnings.map(w => `<div class="note">${esc(w.message)}</div>`).join('')}`);
-  const cur = meta.curation, types = (cur && cur.types) || {};
+  const cur = meta.curation, types = (cur && cur.types) || Object.create(null);
   if (cur) out.push(`<div class="note">Выборка проверена вручную (curation.json): убрано ${esc(cur.excluded_ads)} объявл.${(cur.excluded_pages || []).length ? ' от ' + esc(cur.excluded_pages.length) + ' рекламодателей' : ''}, осталось рекламодателей: ${esc(cur.kept_pages)}.${cur.notes ? ' ' + esc(cur.notes) : ''}</div>`);
   const pr = r.prices || {};
   const priceKpi = ['Медиана цены (' + (pr.ads_with_price || 0) + ' с ценой)', pr.median === null || pr.median === undefined ? '-' : pr.median + ' ' + (pr.currency || '')];

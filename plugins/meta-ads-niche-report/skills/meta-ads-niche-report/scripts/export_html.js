@@ -143,7 +143,7 @@ function buildHtml(m) {
   if (m.analysis) out.push('<h2>Выводы</h2><section class="card analysis">' + mdToHtml(m.analysis) + '</section>');
   if (warnings.length) out.push(`<h2>Предупреждения</h2>${warnings.map(w => `<div class="note">${esc(w.message)}</div>`).join('')}`);
   const cur = meta.curation;
-  const types = (cur && cur.types) || {};
+  const types = (cur && cur.types) || Object.create(null);
   if (cur) out.push(`<div class="note">Список рекламодателей проверен вручную (curation.json): убрано вручную ${esc(cur.excluded_ads)} объявл. от ${esc((cur.excluded_pages || []).length)} рекламодателей как не конкурентов, осталось ${esc(cur.kept_pages)}.${cur.notes ? ' ' + esc(cur.notes) : ''}</div>`);
 
   const single = pct(r.single_ad_advertisers, r.advertisers);

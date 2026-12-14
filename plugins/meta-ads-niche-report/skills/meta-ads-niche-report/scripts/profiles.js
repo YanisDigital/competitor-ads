@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const { loadSnapshot } = require('./report.js');
+const { scrubNote } = require('./collector.js');
 
 const STATUSES = ['ok', 'no_links', 'private', 'not_found', 'login_wall'];
 const TRACKING = /^(utm_\w+|fbclid|igshid|igsh|ttclid|gclid|yclid|mc_cid|mc_eid|si)$/i;
@@ -30,10 +31,10 @@ function cleanLink(raw) {
 function profilesFile(dir) { return path.join(dir, 'profiles.json'); }
 function readProfiles(dir) {
   const f = profilesFile(dir);
-  if (!fs.existsSync(f)) return {};
+  if (!fs.existsSync(f)) return Object.create(null);
   const data = JSON.parse(fs.readFileSync(f, 'utf8'));
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('profiles.json must be an object { "handle": {...} }');
-  return data;
+  return Object.assign(Object.create(null), data); // "__proto__" and "constructor" are handles here, not special keys
 }
 
 function listProfiles(dir) {
@@ -57,7 +58,7 @@ function setProfile(dir, handle, ops = {}) {
     const status = ops.status || (links.length ? 'ok' : '');
     if (!STATUSES.includes(status)) throw new Error('Give --link URL, or --status one of: ' + STATUSES.join(', '));
     if (status !== 'ok' && links.length) throw new Error('Links go with --status ok only.');
-    data[h] = { links, status, checked: ops.today || new Date().toISOString().slice(0, 10), ...(ops.note ? { note: String(ops.note).slice(0, 300) } : {}) };
+    data[h] = { links, status, checked: ops.today || new Date().toISOString().slice(0, 10), ...(ops.note ? { note: scrubNote(ops.note).slice(0, 300) } : {}) };
   }
   fs.writeFileSync(profilesFile(dir), JSON.stringify(data, null, 2) + '\n');
   return { profile: data[h] || null, file: profilesFile(dir) };

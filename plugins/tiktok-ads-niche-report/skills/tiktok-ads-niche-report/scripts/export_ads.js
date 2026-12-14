@@ -19,7 +19,7 @@ const flag = (n, d) => { const i = argv.indexOf(n); return i >= 0 && argv[i + 1]
 const key = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 function selectAds(snap, types, exclude) {
-  const typeOf = (snap.meta.curation && snap.meta.curation.types) || {};
+  const typeOf = (snap.meta.curation && snap.meta.curation.types) || Object.create(null);
   const want = new Set(types.map(key)), skip = new Set(exclude.map(key));
   return snap.rows.filter(r => {
     const t = key(typeOf[r.page]);
@@ -29,7 +29,7 @@ function selectAds(snap, types, exclude) {
 
 const iso = ts => (Number.isFinite(ts) && ts ? new Date(ts * 1000).toISOString().slice(0, 10) : '');
 function toRecords(snap, ads) {
-  const typeOf = (snap.meta.curation && snap.meta.curation.types) || {};
+  const typeOf = (snap.meta.curation && snap.meta.curation.types) || Object.create(null);
   return ads.map(r => ({
     page: r.page || '', type: typeOf[r.page] || '', id: r.id, url: r.source === 'cc' ? '' : libraryAdUrl(r.id), first: iso(r.start), last: iso(r.last), reach: r.reach || '',
     objective: objectiveName(r.objective) || '', cta: r.cta || '', door: classifyDoor(r), site: cleanUrl(r.link), queries: (r.kws || []).join('; '), text: r.title || ''

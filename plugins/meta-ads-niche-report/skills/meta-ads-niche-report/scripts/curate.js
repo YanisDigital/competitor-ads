@@ -45,16 +45,16 @@ function listAdvertisers(dir) {
     const live = ads.filter(a => !(a.active === false || a.active === 'false'));
     const sample = [...ads].sort((a, b) => a.start - b.start)[0];
     let status = '';
-    if (page in disputed) status = 'спорный: ' + (typeof disputed[page] === 'string' ? disputed[page] : disputed[page].why || '');
+    if (Object.hasOwn(disputed, page)) status = 'спорный: ' + (typeof disputed[page] === 'string' ? disputed[page] : disputed[page].why || '');
     else if (exclude.has(page)) status = 'исключён';
-    else if (include && page in include) status = 'конкурент: ' + include[page];
-    else if (page in types) status = 'тип: ' + types[page];
+    else if (include && Object.hasOwn(include, page)) status = 'конкурент: ' + include[page];
+    else if (Object.hasOwn(types, page)) status = 'тип: ' + types[page];
     else if (include) status = 'не включён (белый список)';
     return {
       page, ads: ads.length, active: live.length, oldest_days: live.length ? Math.round((now - Math.min(...live.map(a => a.start))) / 86400) : null,
       door: top(ads.map(classifyDoor)), site: top(ads.map(a => domainOf(a.link || ''))), cta: top(ads.map(a => ctaLabel(a))),
       text: ((sample.title ? sample.title + ' | ' : '') + (sample.body || '')).replace(/\s+/g, ' ').slice(0, 110),
-      decided: page in disputed || exclude.has(page) || (include ? page in include : false) || page in types, status
+      decided: Object.hasOwn(disputed, page) || exclude.has(page) || (include ? Object.hasOwn(include, page) : false) || Object.hasOwn(types, page), status
     };
   });
   return out.sort((a, b) => b.ads - a.ads || a.page.localeCompare(b.page));

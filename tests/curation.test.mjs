@@ -25,7 +25,7 @@ test('applyCuration: no curation file means rows pass through untouched', () => 
   assert.equal(r.rows.length, ROWS.length);
   assert.equal(r.excluded_ads, 0);
   assert.deepEqual(r.excluded_pages, []);
-  assert.deepEqual(r.types, {});
+  assert.deepEqual({ ...r.types }, {});
 });
 
 test('applyCuration: exclude list removes whole advertisers and reports unknown names', () => {
@@ -40,14 +40,14 @@ test('applyCuration: include is a whitelist and its values become the advertiser
   const r = applyCuration(ROWS, { include: { 'Brewery A': 'producer', 'Shop B': 'shop', 'Missing': 'x' } });
   assert.deepEqual(r.rows.map(x => x.id), ['1', '2', '3']);
   assert.deepEqual(r.excluded_pages, ['Bath House', 'Glassware']);
-  assert.deepEqual(r.types, { 'Brewery A': 'producer', 'Shop B': 'shop', Missing: 'x' });
+  assert.deepEqual({ ...r.types }, { 'Brewery A': 'producer', 'Shop B': 'shop', Missing: 'x' });
   assert.deepEqual(r.not_found, ['Missing']);
 });
 
 test('applyCuration: types without include keep every advertiser and only label them', () => {
   const r = applyCuration(ROWS, { types: { 'Brewery A': 'producer' }, exclude: ['Glassware'] });
   assert.equal(r.rows.length, 4);
-  assert.deepEqual(r.types, { 'Brewery A': 'producer' });
+  assert.deepEqual({ ...r.types }, { 'Brewery A': 'producer' });
 });
 
 test('queryStats: per query ads, advertisers, relevant share and rate limit; zero-result queries stay visible', () => {

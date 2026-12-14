@@ -3,6 +3,28 @@
 Entries without a prefix belong to `meta-ads-niche-report`; the TikTok plugin is
 versioned on its own (`tiktok-ads-niche-report`, its tags are prefixed).
 
+## [tiktok-ads-niche-report 0.1.10] - 2026-12-14
+
+Same fixes as `meta-ads-niche-report` 0.17.9 (audit 2026-12-13).
+
+### Fixed
+- An Instagram handle or a page name equal to a key of `Object.prototype` (`constructor`, `__proto__`, `toString`) is data now: such a profile shows as "not checked" (it was read as "checked, no links"), `profiles.js` saves it, and such a page no longer gets a type from the prototype.
+
+### Security
+- A note on an Instagram profile loses phone numbers (9 digits or more) and emails (`[телефон]`, `[email]`), on write and on read.
+- `SECURITY.md` covers the reading of Instagram bios.
+
+## [0.17.9] - 2026-12-14
+
+Audit of privacy and security 2026-12-13: no secrets, emails, machine paths or real advertiser names in the files, the history, the release notes or the latest archives; four findings fixed.
+
+### Fixed
+- An Instagram handle or a page name equal to a key of `Object.prototype` (`constructor`, `__proto__`, `toString`) is data now: such a profile shows as "not checked" (it was read as "checked, no links"), `profiles.js` saves it, and such a page no longer gets a type from the prototype (which also raised the count of types in the `mixed_types` warning).
+
+### Security
+- A note on an Instagram profile loses phone numbers (9 digits or more) and emails (`[телефон]`, `[email]`), on write (`profiles.js`) and on read (the report), whoever wrote it.
+- `SECURITY.md` covers the reading of Instagram bios and the two kinds of problems above.
+
 ## [tiktok-ads-niche-report 0.1.9] - 2026-12-07
 
 The Instagram bio funnel of `meta-ads-niche-report` 0.17.8 is ported.

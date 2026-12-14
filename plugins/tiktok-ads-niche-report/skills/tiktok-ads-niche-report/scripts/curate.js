@@ -41,16 +41,16 @@ function listAdvertisers(dir) {
     const live = ads.filter(a => a.last && now - a.last <= 7 * DAY);
     const sample = [...ads].sort((a, b) => (a.start || 0) - (b.start || 0))[0];
     let status = '';
-    if (k in disputed) status = 'спорный: ' + (typeof disputed[k] === 'string' ? disputed[k] : disputed[k].why || '');
+    if (Object.hasOwn(disputed, k)) status = 'спорный: ' + (typeof disputed[k] === 'string' ? disputed[k] : disputed[k].why || '');
     else if (exclude.has(k)) status = 'исключён';
-    else if (incl && k in incl) status = 'конкурент: ' + incl[k];
-    else if (k in types) status = 'тип: ' + types[k];
+    else if (incl && Object.hasOwn(incl, k)) status = 'конкурент: ' + incl[k];
+    else if (Object.hasOwn(types, k)) status = 'тип: ' + types[k];
     else if (incl) status = 'не включён (белый список)';
     return {
       page, ads: ads.length, active: live.length, longest_days: Math.max(0, ...ads.map(a => (a.start && a.last ? Math.round((a.last - a.start) / DAY) + 1 : 0))),
       door: top(ads.map(classifyDoor)), site: top(ads.map(a => domainOf(a.link || ''))), cta: top(ads.map(a => a.cta)),
       text: String(sample.title || '').replace(/\s+/g, ' ').slice(0, 110),
-      decided: k in disputed || exclude.has(k) || (incl ? k in incl : false) || k in types, status
+      decided: Object.hasOwn(disputed, k) || exclude.has(k) || (incl ? Object.hasOwn(incl, k) : false) || Object.hasOwn(types, k), status
     };
   });
   return out.sort((a, b) => b.ads - a.ads || a.page.localeCompare(b.page));
