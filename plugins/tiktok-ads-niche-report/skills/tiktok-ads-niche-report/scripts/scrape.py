@@ -103,6 +103,77 @@ def library_url(country: str, period_days: int) -> str:
             "&sort_type=last_shown_date,desc&ad_type=0&ad_status=1&ages=all&ad_reach=all&gender=ALL&lang=en")
 
 
+DEFAULT_PAGES_LIMIT = MAX_KEYWORDS  # the second stage of a normal run: the 15 largest competitors
+PAGE_LABEL = "page: "
+
+
+def node_json(code: str, *argv: str):
+    """Runs collector.js / report.js logic in node and returns its JSON (the logic is never re-implemented here)."""
+    try:
+        res = subprocess.run(["node", "-e", code, *argv], capture_output=True, encoding="utf-8", timeout=120)
+    except FileNotFoundError:
+        sys.exit("Node.js is required to read the snapshot.")
+    if res.returncode != 0:
+        sys.exit("Could not read the snapshot: " + res.stderr.strip()[:300])
+    return json.loads(res.stdout)
+
+
+def pages_from_snapshot(folder) -> list[str]:
+    """The advertisers that count in a snapshot (after its curation.json), largest first (most ads; a tie keeps the order)."""
+    code = ("const {loadSnapshot}=require(process.argv[1]);const s=loadSnapshot(process.argv[2]);const m=new Map();"
+            "for(const r of s.rows){m.set(r.page,(m.get(r.page)||0)+1);}"
+            "console.log(JSON.stringify([...m].sort((a,b)=>b[1]-a[1]).map(x=>x[0])))")
+    pages = node_json(code, str(HERE / "report.js"), str(folder))
+    if not pages:
+        sys.exit("No advertisers left in that snapshot (check its curation.json).")
+    return pages
+
+
+def page_key(name: str) -> str:
+    return " ".join(str(name).split()).casefold()
+
+
+def target_pages(pages: list[str], names, limit: int, done: set) -> list[str]:
+    """--pages: only the named advertisers (an unknown name stops the run); else the `limit` largest (0 = all). Pages already
+    collected into the folder are skipped, and one run searches at most MAX_KEYWORDS names."""
+    if names:
+        by = {page_key(p): p for p in pages}
+        unknown = [n for n in names if page_key(n) not in by]
+        if unknown:
+            sys.exit("--pages: not among the advertisers of that snapshot: " + ", ".join(unknown) + ". Known: " + ", ".join(pages))
+        chosen = list(dict.fromkeys(by[page_key(n)] for n in names))
+    else:
+        chosen = pages[:limit] if limit else list(pages)
+    return [p for p in chosen if page_key(p) not in done]
+
+
+def page_query(name: str) -> dict:
+    """The name as an exact phrase (the Library searches advertiser names too), labelled "page: <name>"."""
+    phrase = " ".join(name.replace('"', " ").split())[:100]
+    return {"q": '"' + phrase + '"', "lang": "", "label": PAGE_LABEL + name}
+
+
+def default_pages_out(pages_of: str) -> str:
+    src = Path(pages_of)
+    return str(src.parent / (src.resolve().name + "-full"))
+
+
+def pages_state(out: Path, pages_of) -> dict | None:
+    """run.json of an earlier --pages-of run of the same snapshot in this folder, or None."""
+    try:
+        run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return run if run.get("pages_of") == str(pages_of) else None
+
+
+def existing_records(out: Path) -> dict:
+    """The ads already in the folder, as collector.js records (to put back into the page store before going on)."""
+    code = ("const C=require(process.argv[1]);const fs=require('fs');"
+            "console.log(JSON.stringify(Object.fromEntries(C.parseCsv(fs.readFileSync(process.argv[2],'utf8')).map(r=>[r.id,r]))))")
+    return node_json(code, str(COLLECTOR_JS), str(out / "ads.csv"))
+
+
 def cc_url(country: str, period: int, industry: str | None) -> str:
     url = f"https://ads.tiktok.com/business/creativecenter/inspiration/topads/pc/en?period={period}&region={country}"
     if industry:
@@ -110,7 +181,15 @@ def cc_url(country: str, period: int, industry: str | None) -> str:
     return url
 
 
+CAPTCHA_SELECTORS = "#captcha_container, #captcha-verify-container, .captcha_verify_container, .captcha-verify-container"
+
+
 async def detect_block(page) -> None:
+    shown = await page.evaluate(
+        "(sel) => [...document.querySelectorAll(sel)].some(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })",
+        CAPTCHA_SELECTORS)
+    if shown:
+        raise BlockedError("TikTok showed a captcha / verification. Stopping: this tool never solves or bypasses captchas.")
     text = (await page.evaluate("document.body ? document.body.innerText.slice(0, 4000) : ''")).lower()
     if any(m in text for m in BLOCK_MARKERS["captcha"]):
         raise BlockedError("TikTok showed a captcha / verification. Stopping: this tool never solves or bypasses captchas.")
@@ -128,10 +207,11 @@ async def search_library(page, query: str) -> dict:
     res = await page.evaluate("(q) => window.__tti.search(q)", query)
     if isinstance(res, dict) and res.get("total") is not None:
         return res
+    await detect_block(page)  # a captcha over the page also makes the in-page search fail: stop instead of clicking through it
     inp = page.locator('input[placeholder="Search by name or keyword"]').first
-    await inp.fill(query)
+    await inp.fill(query, timeout=10000)
     await page.wait_for_timeout(600)
-    await page.locator('button:has-text("Search")').first.click()
+    await page.locator('button:has-text("Search")').first.click(timeout=10000)
     await page.wait_for_timeout(4000)
     return {"query": query, "total": await page.evaluate("window.__tti.lastTotal")}
 
@@ -155,6 +235,29 @@ async def run(args) -> None:
     collector_src = COLLECTOR_JS.read_text(encoding="utf-8")
     preset = load_preset(args.preset) if args.preset else None
     country = validate_country(args.country or (preset or {}).get("country") or "PL")
+    pages_plan, prev, preload = None, None, {}
+    if args.pages_of:  # stage 2: every ad of the competitors, one exact-name search each
+        src_meta = json.loads((Path(args.pages_of) / "run.json").read_text(encoding="utf-8")) if (Path(args.pages_of) / "run.json").is_file() else {}
+        country = validate_country(args.country or src_meta.get("country") or country)
+        if src_meta.get("period_days") and args.period_default:
+            args.period = int(src_meta["period_days"])  # the same window as the search
+        every = pages_from_snapshot(args.pages_of)
+        prev = pages_state(Path(args.out), args.pages_of)
+        if prev is None and ((Path(args.out) / "ads.csv").exists() or (Path(args.out) / "run.json").exists()):
+            sys.exit(f"{args.out} already holds another snapshot (not a --pages-of run of {args.pages_of}). Use a new folder.")
+        done_keys = {page_key(q[len(PAGE_LABEL):]) for q in (prev or {}).get("queries", []) if q.startswith(PAGE_LABEL)}
+        todo = target_pages(every, args.pages, args.pages_limit, done_keys)
+        if not todo:
+            print(f"Nothing left to collect: the chosen competitors are already in {args.out}.")
+            return
+        pages_plan = {"every": every, "todo": todo}
+        if prev:
+            preload = existing_records(Path(args.out))
+        if len(todo) > MAX_KEYWORDS:
+            print(f"{len(todo)} competitors to collect: {MAX_KEYWORDS} now; the same command into the same folder continues with the rest (after a pause of hours if TikTok gets wary).")
+        if not args.pages and args.pages_limit and len(every) > args.pages_limit:
+            print(f"Second stage: all ads of the {args.pages_limit} largest of {len(every)} competitors; the other {len(every) - args.pages_limit} keep their search ads in the report (--pages-limit 0 for all).")
+        args.keywords = None
 
     async with async_playwright() as p:
         # Query building and the source choice stay in collector.js.
@@ -165,6 +268,9 @@ async def run(args) -> None:
         source = args.source or await pp.evaluate("(c) => window.__tti.sourceForCountry(c)", country)
         langs = args.lang or await pp.evaluate("(c) => window.__tti.langsForCountry(c)", country)
         queries = [{"q": k, "lang": (args.lang or langs)[0]} for k in (args.keywords or [])]
+        if pages_plan:
+            source = "library"
+            queries = [page_query(n) for n in pages_plan["todo"][:MAX_KEYWORDS]]
         if not queries and preset:
             queries = await pp.evaluate("([p, l, m]) => window.__tti.buildQueries(p, l, '', m)", [preset, langs, args.max_queries])
         await probe.close()
@@ -179,11 +285,11 @@ async def run(args) -> None:
             sys.exit('No queries. Pass --keywords "..." or --preset <id> (or --industry for --source cc).')
         if len(queries) > MAX_KEYWORDS:
             sys.exit(f"Too many queries ({len(queries)}); the limit is {MAX_KEYWORDS} per run.")
-        if args.exact and source == "library":
+        if args.exact and source == "library" and not pages_plan:
             queries = [{**q, "q": '"' + q["q"].strip('"') + '"'} for q in queries]
 
         name = (args.preset or slugify(queries[0]["q"] or (args.industry or "top-ads"))) + "-" + country.lower() + ("-cc" if source == "cc" else "")
-        out_dir = Path(args.out) if args.out else default_out_dir(name)
+        out_dir = Path(args.out) if args.out else default_out_dir(name)  # --pages-of always has --out (main)
         out_dir.mkdir(parents=True, exist_ok=True)
         print(f"Source: {source}, country {country}. Queries ({len(queries)}): " + " | ".join(q.get("label") or q["q"] for q in queries))
 
@@ -209,6 +315,8 @@ async def run(args) -> None:
             await page.wait_for_timeout(3000)
             await detect_block(page)
             await ensure_installed(page)
+            if preload:  # an earlier --pages-of run into this folder: its ads stay, the new ones join them
+                await page.evaluate("(r) => window.__tti.load(r)", preload)
             if source == "cc":
                 await page.keyboard.press("Escape")  # promo pop-up
 
@@ -240,6 +348,10 @@ async def run(args) -> None:
             if blocked and not done:
                 await browser.close()
                 sys.exit(f"Stopped: {blocked} Nothing was collected, so nothing is saved.")
+            if pages_plan:
+                dropped = await page.evaluate("() => window.__tti.keepOwnPages()")
+                if dropped:
+                    print(f"Dropped {dropped} ads of other advertisers that the name searches found.")
             try:
                 csv_text = await page.evaluate("() => window.__tti.csv()")  # the records live in the page: still there after a block on a later query
             except Exception:
@@ -262,6 +374,23 @@ async def run(args) -> None:
         "max_ads_per_query": args.max_ads, "headed": headed,
         **({"blocked": blocked, "queries_planned": len(queries), "queries_remaining": [q.get("label") or q["q"] for q in queries][len(done):]} if blocked else {}),
     }
+    if pages_plan:
+        run_meta["pages_of"] = str(args.pages_of)
+        run_meta["preset"] = run_meta["preset"] or src_meta.get("preset")  # the hooks, seasons and policy of the search
+        run_meta["cities"] = run_meta["cities"] or src_meta.get("cities") or []
+        run_meta["queries"] = list(dict.fromkeys([*(prev or {}).get("queries", []), *done]))
+        run_meta["totals"] = {**(prev or {}).get("totals", {}), **totals}
+        run_meta["capped_queries"] = list(dict.fromkeys([*(prev or {}).get("capped_queries", []), *capped]))
+        got = {page_key(q[len(PAGE_LABEL):]) for q in run_meta["queries"] if q.startswith(PAGE_LABEL)}
+        left = [PAGE_LABEL + n for n in pages_plan["todo"] if page_key(n) not in got]
+        if blocked:
+            run_meta.update({"queries_planned": len(pages_plan["todo"]), "queries_remaining": left})
+        elif left:
+            run_meta["pages_remaining"] = left  # beyond the 15 searches of one run: the same command continues
+        for name in ("curation.json", "niche.json"):  # the full collection is cleaned the same way as the search
+            a, b = Path(args.pages_of) / name, out_dir / name
+            if a.is_file() and not b.exists():
+                b.write_text(a.read_text(encoding="utf-8"), encoding="utf-8")
     (out_dir / "run.json").write_text(json.dumps(run_meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if args.details and not blocked:
@@ -320,6 +449,9 @@ def main() -> None:
     ap.add_argument("--headed", action="store_true", help="Visible browser window (always on for --source cc)")
     ap.add_argument("--delay", type=float, default=DEFAULT_DELAY, help=f"Seconds between queries (default {DEFAULT_DELAY})")
     ap.add_argument("--express", action="store_true", help=f"Quick look: first {EXPRESS_QUERIES} queries only")
+    ap.add_argument("--pages-of", dest="pages_of", help="Ad Library snapshot folder: stage 2, every ad of its competitors (curation.json applied): one exact-name search each, only that advertiser's ads kept. Into <snapshot>-full by default")
+    ap.add_argument("--pages", nargs="+", metavar="NAME", help="With --pages-of: only these advertisers (names as in ads.csv; case and extra spaces ignored)")
+    ap.add_argument("--pages-limit", type=int, default=DEFAULT_PAGES_LIMIT, dest="pages_limit", help=f"With --pages-of: the largest N competitors (default {DEFAULT_PAGES_LIMIT}; 0 = all, at most {MAX_KEYWORDS} searches per run, the same command continues)")
     ap.add_argument("--list-presets", action="store_true", dest="list_presets")
     args = ap.parse_args()
     if args.list_presets:
@@ -327,6 +459,11 @@ def main() -> None:
             d = json.loads(path.read_text(encoding="utf-8"))
             print(f"{d['id']}: {d['title']} ({len(d.get('services', []))} services; Creative Center industry {d.get('cc_industry', '-')})")
         return
+    args.period_default = args.period == 30 and "--period" not in sys.argv
+    if args.pages and not args.pages_of:
+        sys.exit("--pages works only together with --pages-of.")
+    if args.pages_limit < 0:
+        sys.exit("--pages-limit must be 0 (every competitor) or more.")
     if args.keywords_file:
         args.keywords = [l.strip() for l in Path(args.keywords_file).read_text(encoding="utf-8").splitlines() if l.strip()]
     if args.keywords and len(args.keywords) > MAX_KEYWORDS:
@@ -343,6 +480,26 @@ def main() -> None:
         sys.exit("--industry must be a number such as 14.")
     if args.industry and len(args.industry) > 2:
         sys.exit("--industry takes the top-level code (two digits, e.g. 14); sub-industries are not addressable by link, use --keywords instead.")
+    if args.pages_of:
+        if args.keywords or args.keywords_file or args.preset or args.source == "cc":
+            sys.exit("--pages-of brings its own queries (the competitors' names) and works with the Ad Library only: do not combine it with --keywords, --preset or --source cc.")
+        if not (Path(args.pages_of) / "ads.csv").is_file():
+            sys.exit(f"No ads.csv in {args.pages_of}.")
+        try:
+            src_meta = json.loads((Path(args.pages_of) / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            src_meta = {}
+        if src_meta.get("pages_of"):
+            sys.exit("--pages-of needs the keyword snapshot (stage 1), not a full collection: use " + str(src_meta["pages_of"]))
+        if src_meta.get("source") == "cc":
+            sys.exit("--pages-of works with Ad Library snapshots only: Creative Center has no advertisers.")
+        if not args.out:
+            args.out = default_pages_out(args.pages_of)
+            print(f"Full collection goes to {args.out}")
+        if Path(args.out).resolve() == Path(args.pages_of).resolve():
+            sys.exit("--out must be a new folder, not the snapshot of --pages-of.")
+        asyncio.run(run(args))
+        return
     if args.preset and not args.industry:
         code = load_preset(args.preset).get("cc_industry")
         args.industry = str(code) if code else None

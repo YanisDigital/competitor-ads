@@ -197,6 +197,16 @@ function buildHtml(m) {
       link(p.library_url, p.page), ...(hasTypes ? [esc(types[p.page] || '')] : []), esc(p.tt_handle ? '@' + p.tt_handle + (p.tt_followers ? ' · ' + p.tt_followers : '') : ''),
       esc(p.ads), esc(p.active_ads), esc(p.longest_run_days), esc(p.reach_max), esc(p.doors), p.landing ? extLink(p.landing, p.sites) : (p.sites ? domainLinks(p.sites) : esc(p.tracker ? 'через трекер кликов' : ''))
     ])));
+    // Two stages: how much of each competitor the keyword search saw (stage 1) against all its ads (stage 2, --pages-of).
+    const sf = r.search_vs_full;
+    if (sf && sf.pages.length) {
+      out.push('<h2>Поиск и полный сбор</h2><p class="mut">Первый этап нашёл конкурентов поиском по словам, второй искал каждого по имени (точная фраза) и взял только его объявления. Хуки, двери, форматы, долгожители и усилия посчитаны по полному сбору; запросы и полнота выборки по поиску. ' +
+        'Собрано целиком конкурентов: ' + esc(sf.collected) + ' из ' + esc(sf.competitors) + '. Объявлений у них в поиске: ' + esc(sf.search_ads) + ', всего: ' + esc(sf.full_ads) + '.' +
+        (sf.search_only.length ? ' Остальные в отчёте только с объявлениями из поиска (их доли занижены).' : '') + '</p>');
+      out.push(table(['Рекламодатель', 'В поиске', 'Всего', 'Уникальных роликов', 'Во сколько раз больше', 'Собран целиком'], sf.pages.map(p => [
+        esc(p.page), esc(p.search_ads), p.collected ? esc(p.full_ads) : '-', p.collected ? esc(p.full_videos) : '-', p.ratio === null ? '-' : esc(p.ratio), p.collected ? (p.full_ads ? 'да' : chip('не найден по имени', 'warn')) : chip('только поиск', 'warn')
+      ])));
+    }
     const ef = r.effort;
     if (ef && ef.top && ef.top.length >= 2) {
       const pc = x => Math.round(100 * x) + '%';

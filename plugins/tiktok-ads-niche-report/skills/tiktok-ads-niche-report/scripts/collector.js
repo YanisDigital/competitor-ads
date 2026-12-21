@@ -424,7 +424,7 @@
   };
   function queryMatch(r, queries, ignore) {
     if (r.source === 'cc') return null;
-    const qs = (queries || r.kws || []).filter(Boolean);
+    const qs = (queries || r.kws || []).filter(q => q && !isPageLabel(q));
     if (!qs.length) return null;
     const have = wordsOf([r.title, r.link, r.caption].join(' '));
     const skip = (ignore || []).flatMap(w => wordsOf(w));
@@ -604,6 +604,64 @@
   // that into a lower bound of how many advertisers such queries can find, and sample coverage (Chao & Jost 2012) into
   // the chance that the next query brings no new advertiser. Queries are not random samples: a rough lower bound.
   // rows: the advertisers the report is about (after curation); opts: { queries (run order), stats (queryStats), curated }.
+  // ---- Two stages: keyword search, then every ad of the competitors (scrape.py --pages-of) ----
+  // TikTok has no "all ads of a page" link that search results can point to (they carry the advertiser's name only), so
+  // stage 2 searches each competitor's name as an exact phrase, labelled "page: <name>", and keeps only the ads of that
+  // advertiser (ownPageRows). The report of such a full collection adds the search ads of the competitors it did not
+  // collect, marked from_search, so they keep their place in the shares. Names compare without case and extra spaces.
+  const fullKey = x => pageKey(x).toLowerCase();
+  const PAGE_LABEL = 'page: ';
+  const isPageLabel = q => String(q).startsWith(PAGE_LABEL);
+  function collectedPages(queries) {
+    return new Set((queries || []).filter(isPageLabel).map(q => fullKey(String(q).slice(PAGE_LABEL.length))));
+  }
+  // A name search also finds ads of others that mention the name: an ad keeps a "page: X" label only if it is X's.
+  function ownPageRows(rows) {
+    const out = [];
+    for (const r of rows || []) {
+      const kws = r.kws || [];
+      const labels = kws.filter(isPageLabel);
+      if (!labels.length) { out.push(r); continue; }
+      const mine = labels.filter(q => fullKey(String(q).slice(PAGE_LABEL.length)) === fullKey(r.page));
+      const other = kws.filter(q => !isPageLabel(q));
+      if (mine.length || other.length) out.push({ ...r, kws: [...other, ...mine] });
+    }
+    return out;
+  }
+  function withSearchRows(fullRows, searchRows, queries) {
+    const got = collectedPages(queries);
+    const ids = new Set(fullRows.map(r => r.id));
+    const extra = (searchRows || []).filter(r => !got.has(fullKey(r.page)) && !ids.has(r.id)).map(r => ({ ...r, from_search: true }));
+    return fullRows.concat(extra);
+  }
+  // Ads of each competitor in the search (searchRows: the source after the same curation) against all its ads (rows of
+  // the full collection, from_search rows left out). Unique videos too: an advertiser loads one video many times.
+  function searchVsFull(rows, searchRows, queries) {
+    const got = collectedPages(queries);
+    const by = new Map();
+    const get = page => { const k = fullKey(page); if (!by.has(k)) by.set(k, { page: pageKey(page), search_ads: 0, full_ads: 0, full_videos: 0, collected: got.has(k), texts: new Set() }); return by.get(k); };
+    for (const r of searchRows || []) get(r.page).search_ads++;
+    for (const r of rows) {
+      if (r.from_search) continue;
+      const p = get(r.page);
+      p.full_ads++;
+      p.texts.add(String(r.title || '').replace(/\s+/g, ' ').trim().toLowerCase() || r.id);
+    }
+    const pages = [...by.values()].filter(p => p.search_ads || p.full_ads).map(({ texts, ...p }) => ({ ...p, full_videos: texts.size }));
+    for (const p of pages) p.ratio = p.collected && p.search_ads ? Math.round(10 * p.full_ads / p.search_ads) / 10 : null;
+    pages.sort((a, b) => b.full_ads - a.full_ads || b.search_ads - a.search_ads);
+    const collected = pages.filter(p => p.collected);
+    const sum = (a, k) => a.reduce((t, p) => t + p[k], 0);
+    const searchOfCollected = sum(collected, 'search_ads');
+    return {
+      competitors: pages.length, collected: collected.length, search_only: pages.filter(p => !p.collected).map(p => p.page),
+      search_ads: searchOfCollected, full_ads: sum(collected, 'full_ads'),
+      ratio: searchOfCollected ? Math.round(10 * sum(collected, 'full_ads') / searchOfCollected) / 10 : null,
+      not_found: collected.filter(p => !p.full_ads).map(p => p.page), // searched by name, but none of its ads came back
+      pages
+    };
+  }
+
   function completeness(rows, opts = {}) {
     const order = [...new Set([...(opts.queries || []), ...rows.flatMap(r => r.kws || [])])];
     const inc = new Map();
@@ -741,6 +799,11 @@
   function snapshotWarnings(info) {
     const w = [];
     const add = (code, severity, message) => w.push({ code, severity, message });
+    const sf = info.searchVsFull;
+    if (info.pagesOf && info.sourceMissing) add('source_missing', 'warn', 'Это полный сбор (второй этап), но исходный срез поиска (' + info.sourceMissing + ') не найден: запросы, полнота выборки и конкуренты, которых не собирали целиком, в отчёт не попали. Положи срез поиска рядом или пересобери отчёт из той же папки, где запускался сбор.');
+    if (sf && sf.search_only.length) add('search_only', 'info', 'Все объявления собраны у ' + sf.collected + ' из ' + sf.competitors + ' конкурентов (крупнейших по поиску). У остальных ' + sf.search_only.length + ' в отчёте только объявления из поиска: их доли занижены. Дособрать: та же команда --pages-of в ту же папку.');
+    if (sf && sf.ratio && sf.ratio >= 2) add('search_saw_little', 'info', 'Поиск по словам видел у собранных конкурентов ' + sf.search_ads + ' объявлений из ' + sf.full_ads + ' (в ' + sf.ratio + ' раза меньше): хуки, форматы и долгожители посчитаны по полному сбору, запросы и полнота выборки по поиску.');
+    if (sf && sf.not_found.length) add('name_not_found', 'info', 'По имени не нашлось ни одного объявления у ' + sf.not_found.length + ' конкурентов (' + sf.not_found.slice(0, 5).join(', ') + '): реклама закончилась или имя в Библиотеке другое. Их объявлений из поиска в отчёте тоже нет.');
     const stats = info.queryStats || [];
     if (info.blocked) add('collection_stopped', 'warn', 'Сбор остановлен: TikTok показал капчу или окно входа (' + info.blocked + '). Выполнено ' + (info.queriesDone || 0) + ' из ' + (info.queriesPlanned || '?') + ' запросов, срез неполный: выводы только по тому, что успело собраться.');
     if (info.source === 'cc') {
@@ -809,7 +872,7 @@
     if (s.source === 'library' && !s.curated) add('curate', 'Отобрать конкурентов (curation.json)', 'Поиск идёт по тексту объявлений и названию рекламодателя, поэтому в срезе есть не конкуренты. Без чистки детали, креативы и гипотезы уходят на чужих.', 'Прочитать топ рекламодателей по смыслу, спорных обсудить, решение записать в curation.json рядом с ads.csv.');
     if (s.source === 'cc' && !s.curated) add('curate_cc', 'Убрать нерелевантные объявления (curation.json → exclude_ids)', 'Отрасль в Creative Center широкая: в подборку попадают соседние товары и услуги.', 'Просмотреть объявления, id лишних записать в curation.json → "exclude_ids".');
     if (!s.preset && !s.niche) add('niche_hooks', 'Хуки ниши в niche.json', 'Для ниши нет пресета: посчитаны только базовые хуки.', 'Записать niche.json рядом с ads.csv (extra_hooks, noise, currency) и пересобрать отчёт.');
-    if (s.source === 'library' && s.curated && typeof s.advertisers === 'number' && s.advertisers < SMALL_SAMPLE) add('few_competitors', 'Конкурентов меньше ' + SMALL_SAMPLE + ': расширить, а не углублять', 'После чистки ' + s.advertisers + ' конкурентов: хуки и форматы на такой выборке это гипотезы. Полезнее добавить запросы-синонимы товара и другие страны Ad Library, чем разбирать креативы.', 'Добавить запросы по названию товара и его синонимам (не по поводу и не по адресату), затем снова чистка и suggest_queries.js; сравнить страны: node geo_compare.js <срез1> <срез2>.', { urgent: true });
+    if (s.source === 'library' && s.curated && typeof s.advertisers === 'number' && s.advertisers < SMALL_SAMPLE) add('few_competitors', 'Конкурентов меньше ' + SMALL_SAMPLE + ': расширить, а не углублять', 'После чистки ' + s.advertisers + ' конкурентов: хуки и форматы на такой выборке это гипотезы. Полезнее добавить запросы-синонимы товара и другие страны Ad Library, чем разбирать креативы.', (s.pages_of || s.full_slice ? '' : 'второй этап: python scrape.py --pages-of <срез> (в папку <срез>-full); ') + 'добавить запросы по названию товара и его синонимам (не по поводу и не по адресату), затем снова чистка и suggest_queries.js; сравнить страны: node geo_compare.js <срез1> <срез2>.', { urgent: true });
     if (s.source === 'library' && typeof s.share_seen === 'number' && s.share_seen < 0.7) add('more_queries', 'Добавить запросы: рынок не исчерпан', 'По оценке Chao2 запросы нашли около ' + Math.round(100 * s.share_seen) + '% рекламодателей, которых можно найти такими словами: многих находит только один запрос. Выводы о нише опираются на неполный список.', 'Добавить 3-5 запросов: синонимы товара, другие языки, разговорные названия (слова из текстов найденных конкурентов), затем снова чистка; новые запросы к TikTok только по просьбе пользователя.', { needs: 'только по просьбе пользователя: новые запросы к TikTok' });
     if (s.ig_unchecked > 0) add('profiles', 'Проверить шапки профилей Instagram', 'Реклама ' + s.ig_profiles + ' профилей Instagram ведёт в профиль (не проверено ' + s.ig_unchecked + '): воронка часто идёт дальше по ссылке в шапке (Telegram-канал или бот, закрытая группа, сайт, Taplink). Без этого «профиль Instagram» выглядит конечной точкой.', 'node profiles.js list <срез>, открыть профили в браузере, ссылки из шапки записать: node profiles.js set <срез> <ник> --link <url> (или --status no_links / private / login_wall).', { needs: s.curated ? 'только с согласия пользователя: открывает Instagram в браузере' : 'сначала отобрать конкурентов (curation.json)' });
     if (s.source === 'library' && s.unchecked > 0) add('details', 'Открыть детали лидеров (CTA, ссылка, цель, таргетинг)', 'У ' + s.unchecked + ' объявлений неизвестно, куда ведёт реклама, какой CTA и на кого таргет.', 'python scripts/details.py <срез> --limit 40 (или __tti.details() в браузере).', { needs: s.curated ? '' : 'сначала отобрать конкурентов (curation.json)' });
@@ -823,6 +886,10 @@
     else if (!s.plan) add('test_plan', 'План теста', 'Гипотезы проверены, но порядок запуска и бюджет не посчитаны.', 'Заполнить в hypotheses.json effort и variable_type, затем node scripts/plan_tests.js <срез>.');
     if (!s.sites && (s.source === 'cc' || !s.unchecked || s.curated)) add('sites', 'Проверить сайты лидеров', 'Неизвестно, совпадает ли обещание в рекламе с посадочной, какие там цены и стоит ли пиксель TikTok (оптимизация на конверсии).', 'python scripts/check_sites.py <срез> --top 5', { needs: 'только по просьбе пользователя: открывает сторонние сайты' });
     if (s.source === 'cc' && s.library_country) add('library', 'Полный разбор конкурентов через Ad Library', 'Страна есть в Ad Library: там видны рекламодатели, сроки показа и таргетинг.', 'python scripts/scrape.py --source library ...');
+    const waitConfirm = s.curated && s.confirmed === false ? 'сначала подтверждение списка конкурентов пользователем' : '';
+    if (s.source === 'library' && s.curated && !s.pages_of && !s.full_slice && !s.blocked) add('pages_of', 'Второй этап: все объявления конкурентов (--pages-of)', 'Поиск по словам видит у конкурента только объявления с этими словами. Второй этап ищет каждого из 15 крупнейших конкурентов по имени (точная фраза) и берёт только его объявления: хуки, долгожители, усилия и креативы точнее по полному сбору.', 'python scrape.py --pages-of <срез> (до 15 крупнейших, в папку <срез>-full; та же команда в ту же папку продолжит с остальных), затем креативы, отчёт и экспорт по <срез>-full.', { urgent: true, needs: waitConfirm || 'новые запросы к TikTok, по одному на конкурента' });
+    if (s.full_slice) add('use_full', 'Отчёт строить по полному сбору', 'Рядом лежит второй этап (' + s.full_slice + '): там все объявления конкурентов, а запросы и полнота выборки взяты из этого среза.', 'node report.js ' + s.full_slice + ', креативы, HTML и Excel тоже по нему.', { urgent: true });
+    if (s.pages_of && s.search_only > 0 && !s.blocked) add('pages_rest', 'Дособрать остальных конкурентов целиком', 'Все объявления собраны не у всех: у ' + s.search_only + ' конкурентов в отчёте только объявления из поиска, их доли занижены.', 'python scrape.py --pages-of <исходный срез> --out <этот срез> --pages-limit 0 (продолжит с несобранных, не больше 15 за запуск).', { needs: 'новые запросы к TikTok, по одному на конкурента' });
     if (!s.diff) add('compare', 'Повторить срез через 2–4 недели и сравнить', 'Один срез — снимок: что масштабируют (рост копий), какие молодые тесты выключили и кто пришёл новым, видно только в динамике.', 'Тот же пресет и те же запросы без --out (папки по датам), затем node scripts/compare.js out/<ниша>.');
     return out;
   }
@@ -1911,6 +1978,8 @@
     T.aspectOf = aspectOf;
     T.report = (opts = {}) => buildReport(Object.values(T.store), opts);
     T.csv = () => toCsv(Object.values(T.store));
+    // --pages-of: drop the ads a name search found for other advertisers (see ownPageRows)
+    T.keepOwnPages = () => { const kept = ownPageRows(Object.values(T.store)); const before = Object.keys(T.store).length; T.store = Object.fromEntries(kept.map(r => [r.id, r])); return before - kept.length; };
     return 'installed on ' + (T.source || 'an unknown page') + ': ' + Object.keys(T.ads).length + ' ads buffered';
   }
 
@@ -1939,6 +2008,7 @@
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
+      collectedPages, ownPageRows, withSearchRows, searchVsFull,
       HOOK_PATTERNS, LIBRARY_COUNTRIES, isLibraryCountry, sourceForCountry, langsForCountry, currencyForCountry,
       domainOf, normalizeLibraryAd, detailsFromJson, parseDetailText, mergeDetails, normalizeCcAd, parseCcDetailText, objectiveName,
       igHandleOf, nextStepDoor, profileFunnel, scrubNote, buildQueries, classifyDoor, hookPatterns, priceHits, checkClientFit, serviceEconomics, CLIENT_RULES,

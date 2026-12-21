@@ -30,6 +30,11 @@ competitors do.
 
 ## What you get
 
+- **Two stages** (Ad Library): the keyword search finds the competitors; once
+  you confirm the list, the 15 largest are searched by name (exact phrase) and
+  only their own ads are kept (`scrape.py --pages-of`, into `<snapshot>-full`).
+  The report is built on that full collection, with queries and completeness
+  from the search, and shows per competitor how many ads the search saw.
 - Who advertises (with their TikTok account and followers), how long their ads
   ran, reach, where the ads lead (site, app, lead form, TikTok Shop, messages),
   objectives, CTAs and targeting.

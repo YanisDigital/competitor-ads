@@ -101,10 +101,12 @@ function fullSibling(dir) {
 function loadSnapshot(dir, presetOverride, opts0 = {}) {
   const meta = readJson(path.join(dir, 'run.json')) || {};
   const ts = meta.date ? Date.parse(meta.date) / 1000 : fs.statSync(path.join(dir, 'ads.csv')).mtimeMs / 1000;
-  const niche = loadNicheConfig(dir, presetOverride); // override is for snapshots without run.json
+  const src = meta.pages_of && !opts0.noSource ? sourceDir(dir, meta.pages_of) : null;
+  // a full collection keeps the niche settings of its search: the preset of the search run (hooks, seasons, policy)
+  const srcPreset = src && !meta.preset ? (readJson(path.join(src, 'run.json')) || {}).preset : null;
+  const niche = loadNicheConfig(dir, presetOverride || srcPreset || undefined); // override is for snapshots without run.json
   const preset = niche.config;
 
-  const src = meta.pages_of && !opts0.noSource ? sourceDir(dir, meta.pages_of) : null;
   const source = src ? loadSnapshot(src, presetOverride, { ...opts0, noSource: true }) : null;
   const fullRows = parseCsv(fs.readFileSync(path.join(dir, 'ads.csv'), 'utf8'));
   const allRows = source ? withSearchRows(fullRows, parseCsv(fs.readFileSync(path.join(src, 'ads.csv'), 'utf8')), meta.queries) : fullRows;

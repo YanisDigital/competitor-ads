@@ -62,19 +62,44 @@ function loadNicheConfig(dir, presetId) {
   return { config, preset_id: preset ? id : null, niche_file: !!niche };
 }
 
+// A full collection (run.json pages_of): the keyword snapshot it was built from. pages_of is the path as typed when
+// collecting (relative to that working folder), so the sibling with the same name is tried too.
+function sourceDir(dir, pagesOf) {
+  const self = path.resolve(dir);
+  for (const d of [path.resolve(pagesOf), path.resolve(dir, '..', path.basename(String(pagesOf)))]) {
+    if (d !== self && fs.existsSync(path.join(d, 'ads.csv'))) return d;
+  }
+  return null;
+}
+
+// The full collection (stage 2) of a keyword snapshot, when it lies next to it as <snapshot>-full.
+function fullSibling(dir) {
+  const d = path.resolve(dir) + '-full';
+  const run = readJson(path.join(d, 'run.json'));
+  return run && run.pages_of && fs.existsSync(path.join(d, 'ads.csv')) ? path.basename(d) : '';
+}
+
 // opts0.now (unix seconds) pins "today" for the snapshot age in next_steps.
+// A full collection (--pages-of) is reported together with its keyword snapshot: all ads of the collected competitors
+// plus the search ads of the others; queries and completeness come from the search.
 function loadSnapshot(dir, presetOverride, opts0 = {}) {
   const meta = readJson(path.join(dir, 'run.json')) || {};
   const ts = meta.date ? Date.parse(meta.date) / 1000 : fs.statSync(path.join(dir, 'ads.csv')).mtimeMs / 1000;
-  const niche = loadNicheConfig(dir, presetOverride);
+  const src = meta.pages_of && !opts0.noSource ? sourceDir(dir, meta.pages_of) : null;
+  // a full collection keeps the niche settings of its search: the preset of the search run (hooks, seasons, policy)
+  const srcPreset = src && !meta.preset ? (readJson(path.join(src, 'run.json')) || {}).preset : null;
+  const niche = loadNicheConfig(dir, presetOverride || srcPreset || undefined);
   const preset = niche.config;
   // details.json (details.py): { ads: { id: fields from the ad's details page } }, merged over ads.csv.
   const det = readJson(path.join(dir, 'details.json'));
-  const allRows = C.parseCsv(fs.readFileSync(path.join(dir, 'ads.csv'), 'utf8'))
+  const search = src ? loadSnapshot(src, presetOverride, { ...opts0, noSource: true, curation: undefined }) : null;
+  const fullRows = C.parseCsv(fs.readFileSync(path.join(dir, 'ads.csv'), 'utf8'))
     .map(r => (det && det.ads && det.ads[r.id] ? C.mergeDetails(r, det.ads[r.id]) : r));
+  const allRows = search ? C.withSearchRows(fullRows, search.allRows, meta.queries) : fullRows;
   const source = meta.source || (allRows[0] && allRows[0].source) || 'library';
   // opts0.curation: another snapshot's curation (compare.js applies the older one to a newer snapshot without its own).
-  const curation = opts0.curation !== undefined ? opts0.curation : readJson(path.join(dir, 'curation.json'));
+  // a full collection without its own curation.json is cleaned by the search's one (else the search noise comes back)
+  const curation = opts0.curation !== undefined ? opts0.curation : (readJson(path.join(dir, 'curation.json')) || (src ? readJson(path.join(src, 'curation.json')) : null));
   const cur = C.applyCuration(allRows, curation);
   let rows = cur.rows;
   const opts = { longDays: meta.long_days || 60, now: ts, country: meta.country || '', source };
@@ -96,7 +121,7 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
   const looseIds = new Set(source === 'library' ? rows.filter(r => C.queryMatch(r, null, queryIgnore) === false).map(r => r.id) : []);
   const queryCheck = { loose_ads: looseIds.size, ads_checked: source === 'library' ? rows.length : 0, enforced: queryEnforced };
   if (queryEnforced && looseIds.size) rows = rows.filter(r => !looseIds.has(r.id));
-  const stats = C.queryStats(allRows, rows, { queries: meta.queries, limited: meta.capped_queries, totals: meta.totals, curated: !!curation });
+  const stats = search ? search.query_stats : C.queryStats(allRows, rows, { queries: meta.queries, limited: meta.capped_queries, totals: meta.totals, curated: !!curation });
   const curationMeta = curation ? { curation: { excluded_ads: cur.excluded_ads, excluded_pages: cur.excluded_pages, kept_pages: new Set(rows.map(r => r.page)).size, types: cur.types, not_found: cur.not_found, criterion: cur.criterion, confirmed: cur.confirmed, context: cur.context, notes: curation.notes || '' } } : {};
   const manifest = readJson(path.join(dir, 'creatives', 'manifest.json'));
   const visuals = manifest ? C.creativesSummary(rows, readJson(path.join(dir, 'creatives.json')), manifest, { longDays: opts.longDays, country: opts.country }) : null;
@@ -107,7 +132,8 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
   if (source === 'library') {
     // How much of the market the queries saw, and how firm the shares are. The disputed advertisers (curation.json →
     // disputed) are out of the report with a whitelist and in it without one: the check flips that decision.
-    report.completeness = C.completeness(rows, { queries: meta.queries, stats, curated: !!curation });
+    report.completeness = search ? search.report.completeness : C.completeness(rows, { queries: meta.queries, stats, curated: !!curation });
+    if (search) report.search_vs_full = C.searchVsFull(rows, search.rows, meta.queries); // how much the search saw of each competitor
     const disputed = new Set(Object.keys((curation && curation.disputed && typeof curation.disputed === 'object' && !Array.isArray(curation.disputed)) ? curation.disputed : {}).map(C.pageKey));
     let altRows = null, altMode = null;
     if (disputed.size) {
@@ -126,6 +152,7 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
   const warnings = C.snapshotWarnings({ source, advertisers: report.advertisers, ads: report.ads, creatives: creatives.length, unchecked, queryStats: stats, ts, preset,
     curated: !!curation, queryCheck, dominant: report.dominant, completeness: report.completeness, robustness: report.robustness, currencyUnknown: report.prices && report.prices.currency_unknown ? meta.country : '',
     curation: curation ? { criterion: cur.criterion, confirmed: cur.confirmed, types_kept: cur.types_kept } : null,
+    pagesOf: !!meta.pages_of, sourceMissing: meta.pages_of && !src && !opts0.noSource ? String(meta.pages_of) : '', searchVsFull: report.search_vs_full || null,
     blocked: meta.blocked || '', queriesDone: (meta.queries || []).length, queriesPlanned: meta.queries_planned })
     .concat(visuals ? visuals.warnings : []);
   const has = f => fs.existsSync(path.join(dir, f));
@@ -139,10 +166,11 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
     ig_profiles: report.profile_funnel ? report.profile_funnel.profiles : 0, ig_unchecked: report.profile_funnel ? report.profile_funnel.unchecked : 0,
     blocked: !!meta.blocked, queries: (meta.queries || []).length, queries_remaining: (meta.queries_remaining || []).length,
     empty_market: !!curation && source === 'library' && report.advertisers <= 2,
-    share_seen: report.completeness ? report.completeness.share_seen : null
+    share_seen: report.completeness ? report.completeness.share_seen : null,
+    pages_of: !!meta.pages_of, full_slice: meta.pages_of || source !== 'library' ? '' : fullSibling(dir), search_only: report.search_vs_full ? report.search_vs_full.search_only.length : 0
   });
-  return { report, rows, query_check: queryCheck, query_stats: stats, warnings, visuals, next_steps,
-    meta: { ...meta, source, ts, preset_title: preset && preset.title, niche_file: niche.niche_file, niche: preset, ...curationMeta } };
+  return { report, rows, allRows, query_check: queryCheck, query_stats: stats, warnings, visuals, next_steps,
+    meta: { ...meta, source, ts, preset_title: preset && preset.title, niche_file: niche.niche_file, niche: preset, ...(search ? { search_snapshot: path.basename(src) } : {}), ...curationMeta } };
 }
 
 module.exports = { loadSnapshot, loadNicheConfig, readJson };

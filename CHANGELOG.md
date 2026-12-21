@@ -3,6 +3,36 @@
 Entries without a prefix belong to `meta-ads-niche-report`; the TikTok plugin is
 versioned on its own (`tiktok-ads-niche-report`, its tags are prefixed).
 
+## [tiktok-ads-niche-report 0.1.12] - 2026-12-21
+
+Two stages by default, as in `meta-ads-niche-report` 0.18.1, for the Ad Library. Search results carry the advertiser's
+name only (its id comes from the details of an ad), so stage 2 searches each competitor's name as an exact phrase and
+keeps only that advertiser's ads.
+
+### Added
+- `scrape.py --pages-of <snapshot>` (`--pages`, `--pages-limit`, default 15): one exact-name search per competitor,
+  largest first, labelled `page: <name>`; `keepOwnPages` / `ownPageRows` drop the ads of others that mention the name.
+  Country, `--period` and preset come from the search snapshot; into `<snapshot>-full` by default; `curation.json` and
+  `niche.json` are copied. At most 15 searches per run: the same command into the same folder puts the collected ads
+  back into the page and continues; a captcha keeps the finished names (`queries_remaining`).
+- The report of a full collection: all ads of the collected competitors plus the search ads of the others
+  (`from_search`); `query_stats`, `completeness` and the preset come from the search; the search's `curation.json` when
+  the folder has none. `report.search_vs_full` with unique videos; HTML section and Excel sheet "Поиск и полный сбор".
+- Warnings `search_only`, `search_saw_little`, `name_not_found`, `source_missing`; next steps `pages_of` (urgent, after
+  the confirmation; not for Creative Center or after a captcha), `use_full`, `pages_rest`. Ukrainian translations.
+
+### Fixed
+- A captcha box over the page (`#captcha_container`) was not detected when the page text held no marker: the run tried
+  to click through it for minutes. `detect_block` now checks visible captcha containers, and the fallback search
+  checks for a block first and gives up a click after 10 s.
+- `queryMatch` does not check the words of `page: <name>` labels.
+
+## [0.18.2] - 2026-12-21
+
+### Fixed
+- The report of a full collection (`--pages-of`) keeps the preset of its search run: `scrape.py` writes no preset into
+  the full collection's `run.json`, so its report lost the preset's hooks, seasons and policy.
+
 ## [0.18.1] - 2026-12-21
 
 Two stages by default: keyword search, then every ad of the competitors (`--pages-of`). The search sees only the ads of

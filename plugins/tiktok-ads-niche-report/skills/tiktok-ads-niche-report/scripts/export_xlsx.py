@@ -300,6 +300,18 @@ def main() -> None:
                     for j, v in enumerate([metric.get(ch["metric"], ch["metric"]), ch["value"], pct(ch["with"]), pct(ch["without"])], 1):
                         text(wr.cell(row=k, column=j), v)
 
+        # Two stages: ads in the keyword search vs all ads of each competitor (--pages-of)
+        sf = r.get("search_vs_full") or {}
+        if sf.get("pages"):
+            pg = sf["pages"]
+            wsf = sheet("Поиск и полный сбор", ["Рекламодатель", "В поиске", "Всего", "Уникальных роликов", "Во сколько раз больше", "Собран целиком"],
+                        [[p["page"], p["search_ads"], p["full_ads"] if p["collected"] else None, p["full_videos"] if p["collected"] else None, p["ratio"],
+                          ("да" if p["full_ads"] else "не найден по имени") if p["collected"] else "только поиск"] for p in pg],
+                        [36, 11, 10, 18, 20, 20])
+            text(wsf.cell(row=len(pg) + 3, column=1), (
+                f"Собрано целиком конкурентов: {sf['collected']} из {sf['competitors']}. Объявлений у них в поиске: {sf['search_ads']}, всего: {sf['full_ads']}. "
+                "Хуки, двери, форматы, долгожители и усилия посчитаны по полному сбору; запросы и полнота выборки по поиску."))
+
         # Effort: unique creatives shown now and the lower bound of reach, not budget
         ef = r.get("effort") or {}
         if len(ef.get("top") or []) >= 2:

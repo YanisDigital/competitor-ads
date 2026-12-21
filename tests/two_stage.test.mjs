@@ -196,3 +196,10 @@ test('a full collection without its own curation.json is cleaned by the search s
   assert.equal(s.report.ads, own.report.ads);
 });
 
+test('a full collection keeps the preset of its search run (hooks, seasons, policy)', () => {
+  const { src, full } = twoStageDirs();
+  const run = JSON.parse(readFileSync(path.join(src, 'run.json'), 'utf8'));
+  writeFileSync(path.join(src, 'run.json'), JSON.stringify({ ...run, preset: 'beauty' }));
+  const s = loadSnapshot(full, undefined, { now: NOW });
+  assert.equal(s.meta.niche && s.meta.niche.id, 'beauty');
+});
