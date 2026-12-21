@@ -395,6 +395,19 @@ def main() -> None:
                     k += 1
                     put(wr, k, [metric.get(c["metric"], c["metric"]), c["value"], round(100 * c["with"]), round(100 * c["without"])])
 
+    # ---- Two stages: ads in the keyword search vs all ads of each competitor (--pages-of) ----
+    sf = report.get("search_vs_full") or {}
+    if sf.get("pages"):
+        wf = wb.create_sheet("Поиск и полный сбор")
+        wf.cell(row=1, column=1, value=(
+            f"Собрано целиком конкурентов: {sf['collected']} из {sf['competitors']}. Объявлений у них в поиске: {sf['search_ads']}, всего: {sf['full_ads']}. "
+            "Хуки, двери, форматы, долгожители и кампании посчитаны по полному сбору; запросы и полнота выборки по поиску.")).font = f_note
+        header(wf, 3, ["Страница", "В поиске", "Всего", "Активных", "Во сколько раз больше", "Собран целиком"], [36, 11, 10, 11, 20, 18])
+        for i, p in enumerate(sf["pages"], 4):
+            put(wf, i, [p["page"], p["search_ads"], p["full_ads"] if p["collected"] else None, p["full_active"] if p["collected"] else None,
+                        p["ratio"], ("да" if p["full_ads"] else "нет активных") if p["collected"] else "только поиск"])
+        wf.freeze_panes = "A4"
+
     # ---- Effort: live campaigns times placements, not budget ----
     ef = report.get("effort") or {}
     if len(ef.get("top") or []) >= 2:

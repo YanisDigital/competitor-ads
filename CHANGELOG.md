@@ -3,6 +3,34 @@
 Entries without a prefix belong to `meta-ads-niche-report`; the TikTok plugin is
 versioned on its own (`tiktok-ads-niche-report`, its tags are prefixed).
 
+## [0.18.1] - 2026-12-21
+
+Two stages by default: keyword search, then every ad of the competitors (`--pages-of`). The search sees only the ads of
+a competitor that hold the query words (3-4 times fewer than it runs); the report is now built on all of them.
+
+### Added
+- `scrape.py --pages-limit N` (default 15): the second stage collects the N largest competitors of the snapshot (most
+  ads in the search; a tie keeps the snapshot order) in one batch; `0` = every competitor, in batches of 15 with pauses.
+  `--pages` and the batches of a run are never cut. Without `--out` the full collection goes to `<snapshot>-full`.
+- A full collection is reported together with its search snapshot (`report.js` finds it by `pages_of` in `run.json`,
+  or as the sibling folder of that name): all ads of the collected competitors plus the search ads of the others
+  (`from_search`, so they keep their place in the shares); `query_stats` and `completeness` come from the search. A
+  full collection without its own `curation.json` (made before it was copied) is cleaned by the search snapshot's one.
+- `report.search_vs_full` (`searchVsFull` in `collector.js`): per competitor ads in the search, all ads, live ads, the
+  ratio and whether it was collected. HTML section and Excel sheet "Поиск и полный сбор"; Ukrainian translations.
+- Warnings `search_only` (competitors kept with their search ads only), `search_saw_little` (the search saw half or
+  less), `source_missing` (the search snapshot is not found). Next steps: `pages_of` is now an urgent step of the usual
+  run after the confirmation, `use_full` in a search snapshot that has `<snapshot>-full` next to it, `pages_rest` in a
+  full collection with competitors left.
+
+### Changed
+- `SKILL.md` and both READMEs: the usual run has stage 2 right after the confirmed curation; creatives, report and
+  exports go by `<snapshot>-full`. Skipped (and said why) in express runs, an empty market, after a captcha and on
+  snapshots without `page_id`.
+- `scrape.py --pages-of` into a folder that already holds a run of the same source only collects what is missing (it
+  used to overwrite a complete run of up to 15 pages); a full collection cannot be the source, nor the source the `--out`.
+- `queryMatch` does not check the words of `page: <name>` labels (an ad of a full collection was not found by words).
+
 ## [tiktok-ads-niche-report 0.1.11] - 2026-12-21
 
 The blocks of `meta-ads-niche-report` 0.18.0, for the Ad Library (Creative Center has no advertisers to count). Counted

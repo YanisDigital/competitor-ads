@@ -191,15 +191,16 @@ def select_pages(pages: list[dict], names) -> list[dict]:
 
 
 def pages_from_snapshot(folder) -> list[dict]:
-    """The advertisers that count in a snapshot (after its curation.json), with their page ids.
+    """The advertisers that count in a snapshot (after its curation.json), with their page ids, largest first
+    (most ads in the snapshot; a tie keeps the order of the snapshot), so --pages-limit takes the leaders.
 
     The selection is collector.js's (applyCuration, via report.js), not
     re-implemented here. Page ids come from third-party data, so only digits
     are accepted before they go into a URL."""
     code = (
         "const {loadSnapshot}=require(process.argv[1]);const s=loadSnapshot(process.argv[2]);const m=new Map();"
-        "for(const r of s.rows) if(!m.has(r.page)) m.set(r.page,r.page_id||'');"
-        "console.log(JSON.stringify([...m].map(([name,page_id])=>({page_id,name}))))"
+        "for(const r of s.rows){const e=m.get(r.page)||{page_id:r.page_id||'',name:r.page,n:0};e.n++;m.set(r.page,e);}"
+        "console.log(JSON.stringify([...m.values()].sort((a,b)=>b.n-a.n).map(({page_id,name})=>({page_id,name}))))"
     )
     try:
         res = subprocess.run(["node", "-e", code, str(HERE / "report.js"), str(folder)], capture_output=True, encoding="utf-8", timeout=120)
@@ -216,6 +217,25 @@ def pages_from_snapshot(folder) -> list[dict]:
     if bad:
         print("Skipping pages with an unexpected page_id: " + ", ".join(bad), file=sys.stderr)
     return [p for p in pages if re.fullmatch(r"\d{1,25}", p["page_id"])]
+
+
+DEFAULT_PAGES_LIMIT = MAX_KEYWORDS  # the second stage of a normal run: the 15 largest competitors, one batch, no pause
+
+
+def target_pages(args, pages: list[dict]) -> list[dict]:
+    """The pages a --pages-of run collects: the named ones (--pages), else the --pages-limit largest (0 = every competitor).
+    A batch of run_in_batches() (--pages-file) is never cut again: its list was already chosen."""
+    pages = select_pages(pages, getattr(args, "pages", None))
+    limit = getattr(args, "pages_limit", DEFAULT_PAGES_LIMIT)
+    if getattr(args, "pages", None) or getattr(args, "pages_file", None) or not limit:
+        return pages
+    return pages[:limit]
+
+
+def default_pages_out(pages_of: str) -> str:
+    """--pages-of without --out: a sibling folder <snapshot>-full (out/beauty/2026-12-21 -> out/beauty/2026-12-21-full)."""
+    src = Path(pages_of)
+    return str(src.parent / (src.resolve().name + "-full"))
 
 
 def pages_state(out: Path, pages_of) -> dict | None:
@@ -473,7 +493,7 @@ async def run(args, keywords: list[str]) -> None:
         src_run = Path(args.pages_of) / "run.json"
         if not args.country and src_run.exists():
             country = validate_country(json.loads(src_run.read_text(encoding="utf-8")).get("country") or country)
-        pages = select_pages(pages_from_snapshot(args.pages_of), getattr(args, "pages", None))
+        pages = target_pages(args, pages_from_snapshot(args.pages_of))
         if args.pages_file:  # one batch of a run_in_batches() run
             wanted = set(json.loads(Path(args.pages_file).read_text(encoding="utf-8")))
             pages = [p for p in pages if p["name"] in wanted]
@@ -652,6 +672,7 @@ def main() -> None:
     parser.add_argument("--max-queries", type=int, default=12, dest="max_queries", help="Max preset-built queries (default: 12)")
     parser.add_argument("--pages-of", dest="pages_of", help="Snapshot folder: collect ALL active ads of the advertisers that count there (curation.json applied), instead of keyword searches. Needs a snapshot with page ids (collected by v0.12.4 or newer)")
     parser.add_argument("--pages", nargs="+", metavar="NAME", help="With --pages-of: only these advertisers (names as in ads.csv; case and extra spaces ignored) instead of every competitor of the snapshot")
+    parser.add_argument("--pages-limit", type=int, default=DEFAULT_PAGES_LIMIT, dest="pages_limit", help=f"With --pages-of: how many competitors to collect, largest first (default {DEFAULT_PAGES_LIMIT}, one batch; 0 = every competitor, in batches). The others keep their search ads in the report")
     parser.add_argument("--batch-pause", type=float, default=180.0, dest="batch_pause", help="--pages-of with more than 15 advertisers runs in batches of 15 into one folder; seconds to wait between batches (default 180, minimum 30)")
     parser.add_argument("--geos-file", dest="geos_file", help='JSON {"kyiv": ["query", ...], "odesa": [...]}: one snapshot per key into <--out>/<key> (several cities or countries in one go, geo_compare.js compares them)')
     parser.add_argument("--pages-file", dest="pages_file", help=argparse.SUPPRESS)
@@ -674,7 +695,19 @@ def main() -> None:
     if args.max_queries > MAX_KEYWORDS:
         sys.exit(f"--max-queries above {MAX_KEYWORDS} is not allowed.")
     if args.pages_of and not args.out:
-        sys.exit("--pages-of needs --out (a new snapshot folder), so the full page collection does not mix with the original snapshot.")
+        args.out = default_pages_out(args.pages_of)  # a new folder next to the snapshot, never the snapshot itself
+        print(f"Full collection goes to {args.out}")
+    if args.pages_of and Path(args.out).resolve() == Path(args.pages_of).resolve():
+        sys.exit("--out must be a new folder, not the snapshot of --pages-of.")
+    if args.pages_limit < 0:
+        sys.exit("--pages-limit must be 0 (every competitor) or more.")
+    if args.pages_of and (Path(args.pages_of) / "run.json").is_file():
+        try:
+            src_meta = json.loads((Path(args.pages_of) / "run.json").read_text(encoding="utf-8"))
+        except ValueError:
+            src_meta = {}
+        if src_meta.get("pages_of"):
+            sys.exit("--pages-of needs the keyword snapshot (stage 1), not a full collection: use " + str(src_meta["pages_of"]))
     if args.geos_file:
         if not args.out:
             sys.exit("--geos-file needs --out (the folder that will hold one snapshot per geo).")
@@ -689,9 +722,14 @@ def main() -> None:
         sys.exit("--batch-pause below 30 seconds is not allowed.")
     keywords = read_keywords(args)  # validated before importing/launching Playwright
     if args.pages_of and not args.pages_file:
-        pages = select_pages(pages_from_snapshot(args.pages_of), args.pages)
+        every = pages_from_snapshot(args.pages_of)
+        pages = target_pages(args, every)
+        if len(pages) < len(every) and not args.pages:
+            print(f"Second stage: all ads of the {len(pages)} largest of {len(every)} competitors; the other {len(every) - len(pages)} keep their search ads "
+                  f"in the report. All of them: the same command with --pages-limit 0 (batches of {MAX_KEYWORDS} with pauses).")
         prev = pages_state(Path(args.out), args.pages_of)
-        if len(pages) > MAX_KEYWORDS or (prev and (prev.get("queries_remaining") or prev.get("blocked"))):
+        # an earlier run in this folder: continue it (run_in_batches skips the pages already there) instead of overwriting it
+        if len(pages) > MAX_KEYWORDS or prev:
             code = run_in_batches(args, pages)
             announce_inherited(args)
             sys.exit(code)

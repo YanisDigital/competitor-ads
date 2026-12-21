@@ -14,7 +14,7 @@
 //   node report.js out/ecom-dropship-us/2026-09-30 [preset-id]
 const fs = require('fs');
 const path = require('path');
-const { CTA_LABELS, geoCheck, parseCsv, buildReport, classifyDoor, applyCuration, queryStats, snapshotWarnings, nextSteps, currencyForCountry, euSummary, creativesSummary, isEuCountry, queryMatch, profileFunnel, completeness, robustness } = require('./collector.js');
+const { withSearchRows, searchVsFull, CTA_LABELS, geoCheck, parseCsv, buildReport, classifyDoor, applyCuration, queryStats, snapshotWarnings, nextSteps, currencyForCountry, euSummary, creativesSummary, isEuCountry, queryMatch, profileFunnel, completeness, robustness } = require('./collector.js');
 
 const readJson = f => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null);
 
@@ -78,15 +78,39 @@ function loadNicheConfig(dir, presetId) {
   return { config, preset_id: preset ? id : null, niche_file: !!niche };
 }
 
+// A full collection (run.json pages_of): the keyword snapshot it was built from. pages_of is the path as typed when
+// collecting (relative to that working folder), so the sibling with the same name is tried too.
+function sourceDir(dir, pagesOf) {
+  const self = path.resolve(dir);
+  for (const d of [path.resolve(pagesOf), path.resolve(dir, '..', path.basename(String(pagesOf)))]) {
+    if (d !== self && fs.existsSync(path.join(d, 'ads.csv'))) return d;
+  }
+  return null;
+}
+
+// The full collection (stage 2) of a keyword snapshot, when it lies next to it as <snapshot>-full.
+function fullSibling(dir) {
+  const d = path.resolve(dir) + '-full';
+  const run = readJson(path.join(d, 'run.json'));
+  return run && run.pages_of && fs.existsSync(path.join(d, 'ads.csv')) ? path.basename(d) : '';
+}
+
 // opts.now (unix seconds) pins "today" for the age of the snapshot in next_steps.
+// A full collection (--pages-of) is reported together with its keyword snapshot: the report is built on all ads of the
+// collected competitors plus the search ads of the others; queries and completeness come from the search.
 function loadSnapshot(dir, presetOverride, opts0 = {}) {
   const meta = readJson(path.join(dir, 'run.json')) || {};
   const ts = meta.date ? Date.parse(meta.date) / 1000 : fs.statSync(path.join(dir, 'ads.csv')).mtimeMs / 1000;
   const niche = loadNicheConfig(dir, presetOverride); // override is for snapshots without run.json
   const preset = niche.config;
 
-  const allRows = parseCsv(fs.readFileSync(path.join(dir, 'ads.csv'), 'utf8'));
-  const curation = readJson(path.join(dir, 'curation.json'));
+  const src = meta.pages_of && !opts0.noSource ? sourceDir(dir, meta.pages_of) : null;
+  const source = src ? loadSnapshot(src, presetOverride, { ...opts0, noSource: true }) : null;
+  const fullRows = parseCsv(fs.readFileSync(path.join(dir, 'ads.csv'), 'utf8'));
+  const allRows = source ? withSearchRows(fullRows, parseCsv(fs.readFileSync(path.join(src, 'ads.csv'), 'utf8')), meta.queries) : fullRows;
+  // a full collection without its own curation.json (made before scrape.py copied it) is cleaned by the search's one:
+  // otherwise the noise of the search would come back with the from_search rows
+  const curation = readJson(path.join(dir, 'curation.json')) || (src ? readJson(path.join(src, 'curation.json')) : null);
   const cur = applyCuration(allRows, curation);
   let rows = cur.rows;
   let geo = null;
@@ -117,7 +141,7 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
   // after curation the advertisers are chosen by meaning, and a competitor's ad often lacks the words of the query (a city, a synonym): the column is shown only when the check is enforced
   const queryEnforced = opts.queryMatch === true || !!(preset && preset.products && preset.products.query_match === true);
   const query_match = (!curation || queryEnforced) && rows.some(r => (r.kws || []).length) ? Object.fromEntries(rows.map(r => [r.id, queryMatch(r, null, opts.queryIgnore)])) : null;
-  const stats = queryStats(allRows, rows, { queries: meta.queries, rateLimited: meta.rate_limited_queries, curated: !!curation, libraryCounts: meta.library_counts });
+  const stats = source ? source.query_stats : queryStats(allRows, rows, { queries: meta.queries, rateLimited: meta.rate_limited_queries, curated: !!curation, libraryCounts: meta.library_counts });
   const curationMeta = curation ? { curation: { excluded_ads: cur.excluded_ads, excluded_pages: cur.excluded_pages, kept_pages: new Set(rows.map(r => r.page)).size, types: cur.types, not_found: cur.not_found, disputed: cur.disputed, criterion: cur.criterion, confirmed: cur.confirmed, context: cur.context, notes: curation.notes || '' } } : {};
   const euData = readJson(path.join(dir, 'eu.json')); // EU reach and audience, collected by eu_details.py
   const eu = euData ? euSummary(euData, rows) : null;
@@ -130,12 +154,14 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
   const funnel = profileFunnel(rows, readJson(path.join(dir, 'profiles.json')));
   if (funnel) report.profile_funnel = funnel; // no profile doors: the report stays as before
   // How much of the market the queries saw, and how firm the shares are (with the disputed advertisers counted, too).
-  report.completeness = completeness(rows, { queries: meta.queries, stats, curated: !!curation, pagesOf: !!meta.pages_of });
+  report.completeness = source ? source.report.completeness : completeness(rows, { queries: meta.queries, stats, curated: !!curation, pagesOf: !!meta.pages_of });
+  if (source) report.search_vs_full = searchVsFull(rows, source.rows, meta.queries); // how much the search saw of each competitor
   const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
   const disputedPages = new Set((cur.disputed || []).map(d => d.page));
   report.robustness = robustness(rows, { ...opts, altRows: disputedPages.size ? rows.concat(allRows.filter(r => disputedPages.has(norm(r.page)))) : null });
   const warnings = snapshotWarnings({ advertisers: report.advertisers, queryStats: stats, ts, preset, stoppedAds: report.stopped.ads, completeness: report.completeness, robustness: report.robustness,
     curated: !!curation, geo, currencyUnknown: currencyUnknown ? meta.country : '', dominant: report.dominant, curation: curation ? { criterion: cur.criterion, confirmed: cur.confirmed, types_kept: cur.types_kept } : null, activeAds: report.status_counts.active, queryCheck: report.query_check,
+    pagesOf: !!meta.pages_of, sourceMissing: meta.pages_of && !src && !opts0.noSource ? String(meta.pages_of) : '', searchVsFull: report.search_vs_full || null,
     blocked: meta.blocked || '', queriesDone: (meta.queries || []).length, queriesPlanned: meta.queries_planned })
     .concat(visuals ? visuals.warnings : []);
   // What the folder already has, for the "what else can be done" block.
@@ -147,6 +173,7 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
     sites: has('sites.json'), client: has('client.json') || fs.existsSync(path.join(path.dirname(path.resolve(dir)), 'client.json')),
     hypotheses: has('hypotheses.json'), plan: has('test_plan.json'), diff: has('diff.json'), eu_country: isEuCountry(meta.country), eu: !!euData,
     preset: !!niche.preset_id, niche: niche.niche_file, pages_of: !!meta.pages_of,
+    full_slice: meta.pages_of ? '' : fullSibling(dir), search_only: report.search_vs_full ? report.search_vs_full.search_only.length : 0,
     rate_limited: (meta.rate_limited_queries || []).length, queries: (meta.queries || []).length,
     blocked: !!meta.blocked, queries_remaining: (meta.queries_remaining || []).length,
     ig_profiles: report.profile_funnel ? report.profile_funnel.profiles : 0, ig_unchecked: report.profile_funnel ? report.profile_funnel.unchecked : 0,
@@ -154,7 +181,7 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
     share_seen: report.completeness ? report.completeness.share_seen : null
   });
   return { report, doors, query_match, rows, geo: geo && { terms: geo.terms, only: !!geo.only, pages: geo.pages }, query_stats: stats, warnings, eu, visuals, next_steps,
-    meta: { ...meta, cta_labels: Object.fromEntries(Object.entries(CTA_LABELS).map(([k, v]) => [k, v[0]])), ts, preset_title: preset && preset.title, niche_file: niche.niche_file, niche: preset, ...curationMeta } };
+    meta: { ...meta, cta_labels: Object.fromEntries(Object.entries(CTA_LABELS).map(([k, v]) => [k, v[0]])), ts, preset_title: preset && preset.title, niche_file: niche.niche_file, niche: preset, ...(source ? { source: path.basename(src) } : {}), ...curationMeta } };
 }
 
 module.exports = { loadSnapshot, loadNicheConfig };

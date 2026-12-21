@@ -179,6 +179,17 @@ function buildHtml(m) {
     (p.local ? chip('локальный', 'warn') : '') + (p.platform ? chip('платформа', 'warn') : '') + (p.out_of_niche ? p.out_of_niche.map(f => chip('вне ниши: ' + f, 'warn')).join('') : '')
   ])));
 
+  // Two stages: how much of each competitor the keyword search saw (stage 1) against all its ads (stage 2, --pages-of).
+  const sf = r.search_vs_full;
+  if (sf && sf.pages.length) {
+    out.push('<h2>Поиск и полный сбор</h2><p class="mut">Первый этап нашёл конкурентов поиском по словам, второй собрал все их объявления. Хуки, двери, форматы, долгожители и кампании посчитаны по полному сбору; запросы и полнота выборки по поиску. ' +
+      'Собрано целиком конкурентов: ' + esc(sf.collected) + ' из ' + esc(sf.competitors) + '. Объявлений у них в поиске: ' + esc(sf.search_ads) + ', всего: ' + esc(sf.full_ads) + '.' +
+      (sf.search_only.length ? ' Остальные в отчёте только с объявлениями из поиска (их доли занижены).' : '') + '</p>');
+    out.push(table(['Страница', 'В поиске', 'Всего', 'Активных', 'Во сколько раз больше', 'Собран целиком'], sf.pages.map(p => [
+      esc(p.page), esc(p.search_ads), p.collected ? esc(p.full_ads) : '-', p.collected ? esc(p.full_active) : '-', p.ratio === null ? '-' : esc(p.ratio), p.collected ? (p.full_ads ? 'да' : chip('нет активных', 'warn')) : chip('только поиск', 'warn')
+    ])));
+  }
+
   const ef = r.effort;
   if (ef && ef.top && ef.top.length >= 2) {
     out.push('<h3>Усилия рекламодателей (не бюджет)</h3><p class="mut">Число объявлений завышает тех, кто запускает копии одной рекламы. Здесь: работающие кампании (копии одного объявления это одна кампания), умноженные на площадки, где каждая идёт (Facebook, Instagram, Messenger, Audience Network, Threads). Бюджет Библиотека вне ЕС не показывает: это способ сравнить рекламодателей, а не деньги. «Дней кампаний»: сколько дней идут эти кампании в сумме.</p>');

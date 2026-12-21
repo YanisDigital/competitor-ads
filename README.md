@@ -314,11 +314,14 @@ instructions; no conclusions about the people in the photos.
 
 ## The usual run and "what else can be done"
 
-Without extra requests a run collects, curates the advertisers, writes
-`niche.json` for a niche without a preset, downloads and tags the creatives of
-the 10 leaders (up to 30 pictures and 10 videos), reports in chat and saves
-`report.html` and `report.xlsx`. Checking sites, collecting all ads of the
-competitors (`--pages-of`) and EU reach stay on request.
+Without extra requests a run goes in two stages: it collects by keywords and
+curates the advertisers (you confirm the list), then collects every ad of the
+15 largest competitors (`--pages-of`, into `<snapshot>-full`). The report is
+built on that full collection, with the queries and completeness taken from the
+search. Then it writes `niche.json` for a niche without a preset, downloads and
+tags the creatives of the 10 leaders (up to 30 pictures and 10 videos), reports
+in chat and saves `report.html` and `report.xlsx`. Checking sites, all ads of
+every competitor beyond 15 (`--pages-limit 0`) and EU reach stay on request.
 
 Every report ends with "what else can be done" (`next_steps` from `report.js`,
 also in HTML and on the Excel summary sheet): the steps not run for this
@@ -373,9 +376,12 @@ unfiltered one.
 ## All ads of the competitors
 
 Keyword search only sees the ads that match the query. Once the competitors are
-fixed in `curation.json`, `scrape.py --pages-of <snapshot> --out <new folder>`
-collects every active ad of those pages (up to 15; the country comes from the
-snapshot's `run.json`). It needs a snapshot made by 0.12.4 or newer, which has
+fixed in `curation.json`, `scrape.py --pages-of <snapshot>` collects every
+active ad of the 15 largest of them into `<snapshot>-full` (`--pages-limit 0`:
+all of them, in batches of 15 with pauses; the country comes from the
+snapshot's `run.json`). The report of `<snapshot>-full` keeps the other
+competitors with their search ads and shows, per competitor, how many ads the
+search saw and how many there are ("Поиск и полный сбор"). It needs a snapshot made by 0.12.4 or newer, which has
 the `page_id` column. On craft beer this turned 3 ads into 11 for one brewery
 and 2 into 9 for another. New per-ad fields since 0.12.4: advertiser page
 size, link caption, language-independent button type, Meta's "digitally

@@ -369,7 +369,8 @@
   const stemWord = w => w.toLowerCase().replace(/(?:ing|ed|es|s)$/, '').replace(/([b-df-hj-np-tv-z])\1$/, '$1');
   const wordsOf = t => String(t || '').toLowerCase().slice(0, MAX_TEXT).match(/[a-z0-9а-яіїєґё]+/g) || [];
   function queryMatch(r, queries, ignore) {
-    const qs = (queries || r.kws || []).filter(Boolean);
+    // "page: <name>" is a --pages-of label, not a search: such an ad was not found by words, so there is nothing to check
+    const qs = (queries || r.kws || []).filter(q => q && !String(q).startsWith('page: '));
     if (!qs.length) return null;
     const skipStems = (ignore || []).flatMap(w => wordsOf(w)).map(stemWord); // words that are not about the ad (the city of the query)
     const skip = { has: s => skipStems.some(k => k === s || (k.length >= 4 && s.length >= 4 && k.slice(0, 4) === s.slice(0, 4))) }; // Прага / Праги: same stem
@@ -602,6 +603,54 @@
     });
   }
 
+  // ---- Two stages: keyword search, then every ad of the competitors (--pages-of) ----
+  // A full collection (stage 2) holds only the pages it collected ("page: <name>" queries). The report of the niche is
+  // built on it, so the competitors that stage 2 did not collect (beyond --pages-limit, or left by a captcha) join it with
+  // their search ads, marked from_search: otherwise they would vanish from the shares. Names compare without case and
+  // extra spaces, as --pages does.
+  const fullKey = s => pageKey(s).toLowerCase();
+  const PAGE_LABEL = 'page: ';
+  function collectedPages(queries) {
+    return new Set((queries || []).filter(q => String(q).startsWith(PAGE_LABEL)).map(q => fullKey(String(q).slice(PAGE_LABEL.length))));
+  }
+  // searchRows: the source snapshot's ads (all of them; curation is applied afterwards to the union, the same file).
+  function withSearchRows(fullRows, searchRows, queries) {
+    const got = collectedPages(queries);
+    const ids = new Set(fullRows.map(r => r.id));
+    const extra = (searchRows || []).filter(r => !got.has(fullKey(r.page)) && !ids.has(r.id)).map(r => ({ ...r, from_search: true }));
+    return fullRows.concat(extra);
+  }
+  // How much the keyword search saw of each competitor: ads in search vs all its ads (stage 2). rows: the report's rows
+  // (after curation, with from_search rows); searchRows: the source snapshot's rows after the same curation.
+  function searchVsFull(rows, searchRows, queries) {
+    const got = collectedPages(queries);
+    const by = new Map();
+    const get = page => { const k = fullKey(page); if (!by.has(k)) by.set(k, { page: pageKey(page), search_ads: 0, full_ads: 0, full_active: 0, collected: got.has(k) }); return by.get(k); };
+    for (const r of searchRows || []) get(r.page).search_ads++;
+    for (const r of rows) {
+      if (r.from_search) continue;
+      const p = get(r.page);
+      p.full_ads++;
+      if (!isStoppedAd(r)) p.full_active++;
+    }
+    const pages = [...by.values()].filter(p => p.search_ads || p.full_ads);
+    for (const p of pages) p.ratio = p.collected && p.search_ads ? Math.round(10 * p.full_ads / p.search_ads) / 10 : null;
+    pages.sort((a, b) => b.full_ads - a.full_ads || b.search_ads - a.search_ads);
+    const collected = pages.filter(p => p.collected);
+    const sum = (a, k) => a.reduce((s, p) => s + p[k], 0);
+    const searchOfCollected = sum(collected, 'search_ads');
+    return {
+      competitors: pages.length,
+      collected: collected.length,
+      search_only: pages.filter(p => !p.collected).map(p => p.page),
+      search_ads: searchOfCollected,
+      full_ads: sum(collected, 'full_ads'),
+      ratio: searchOfCollected ? Math.round(10 * sum(collected, 'full_ads') / searchOfCollected) / 10 : null,
+      not_found: collected.filter(p => !p.full_ads).map(p => p.page), // collected, but no active ad any more (or the page changed)
+      pages
+    };
+  }
+
   // ---- How much of the market a snapshot sees ----
   // Each query is a sample of the advertisers the Library can show for such words. An advertiser that only one query
   // found says more are still unseen; one found by two says the queries overlap. Chao2 (Chao 1987, incidence data) turns
@@ -754,6 +803,10 @@
     if (info.curated && info.advertisers <= 2) {
       add('empty_market', 'warn', 'После чистки в срезе ' + info.advertisers + ' конкурентов и ' + (info.activeAds || 0) + ' активных объявлений' + (info.stoppedAds ? ' (остановленных: ' + info.stoppedAds + ')' : '') + '. Это не «мало данных», а вывод: по этим запросам, языку и гео рынок сейчас почти пуст, или так не ищут. Скажи это первой строкой отчёта. Что можно: другой язык и соседние страны, запуск с --status all (что рекламировали раньше), повтор через 2-4 недели.');
     } else if (info.advertisers < SMALL_SAMPLE) add('small_sample', 'warn', 'В выборке только ' + info.advertisers + ' рекламодателей: выводы про хуки, форматы и «что работает» это гипотезы для проверки, а не тренд ниши.');
+    const sf = info.searchVsFull;
+    if (info.pagesOf && info.sourceMissing) add('source_missing', 'warn', 'Это полный сбор (второй этап), но исходный срез поиска (' + info.sourceMissing + ') не найден: запросы, полнота выборки и конкуренты, которых не собирали целиком, в отчёт не попали. Положи срез поиска рядом или пересобери отчёт из той же папки, где запускался сбор.');
+    if (sf && sf.search_only.length) add('search_only', 'info', 'Все объявления собраны у ' + sf.collected + ' из ' + sf.competitors + ' конкурентов (крупнейших по поиску). У остальных ' + sf.search_only.length + ' в отчёте только объявления из поиска: их доли занижены. Дособрать: та же команда --pages-of с --pages-limit 0.');
+    if (sf && sf.ratio && sf.ratio >= 2) add('search_saw_little', 'info', 'Поиск по словам видел у собранных конкурентов ' + sf.search_ads + ' объявлений из ' + sf.full_ads + ' (в ' + sf.ratio + ' раза меньше): хуки, форматы и долгожители посчитаны по полному сбору, запросы и полнота выборки по поиску.');
     const cm = info.curation;
     if (info.curated && cm) {
       if (!cm.confirmed) add('unconfirmed', 'warn', 'Список конкурентов не подтверждён пользователем (в curation.json нет "confirmed": true). Все выводы ниже предварительные: покажи пользователю критерий и таблицу рекламодателей (node curate.js list <срез>), спорных назови, и только после его слова ставь confirmed.');
@@ -823,7 +876,7 @@
       return out;
     }
     if (s.curated && typeof s.advertisers === 'number' && s.advertisers < SMALL_SAMPLE) {
-      add('few_competitors', 'Конкурентов меньше ' + SMALL_SAMPLE + ': расширить, а не углублять', 'После чистки ' + s.advertisers + ' конкурентов: хуки и форматы на такой выборке это гипотезы. Полезнее всего собрать все объявления найденных конкурентов и добавить запросы-синонимы товара.', (s.pages_of ? '' : 'python scrape.py --pages-of <срез> --out <новая папка> (только по просьбе пользователя); ') + 'добавить запросы по названию товара и его синонимам (не по поводу и не по адресату), затем снова чистка и suggest_queries.js.', { urgent: true, needs: s.pages_of ? '' : 'только по просьбе пользователя: новые запросы к Meta' });
+      add('few_competitors', 'Конкурентов меньше ' + SMALL_SAMPLE + ': расширить, а не углублять', 'После чистки ' + s.advertisers + ' конкурентов: хуки и форматы на такой выборке это гипотезы. Полезнее всего собрать все объявления найденных конкурентов и добавить запросы-синонимы товара.', (s.pages_of || s.full_slice ? '' : 'второй этап: python scrape.py --pages-of <срез> (в папку <срез>-full); ') + 'добавить запросы по названию товара и его синонимам (не по поводу и не по адресату), затем снова чистка и suggest_queries.js.', { urgent: true, needs: 'новые запросы к Meta' });
     }
     if (typeof s.share_seen === 'number' && s.share_seen < 0.7) add('more_queries', 'Добавить запросы: рынок не исчерпан', 'По оценке Chao2 запросы нашли около ' + Math.round(100 * s.share_seen) + '% рекламодателей, которых можно найти такими словами: многих находит только один запрос. Выводы о нише опираются на неполный список.', 'Добавить 3-5 запросов: синонимы товара, другие языки, разговорные названия (слова из текстов найденных конкурентов), затем снова чистка; новые запросы к Meta только по просьбе пользователя.', { needs: 'только по просьбе пользователя: новые запросы к Meta' });
     const curateFirst = !s.curated ? 'сначала отобрать конкурентов (curation.json)' : unconfirmed ? 'сначала подтверждение списка конкурентов пользователем' : '';
@@ -833,7 +886,9 @@
     else if (!s.manifest && s.age_days > CREATIVE_LINK_DAYS) add('creatives_recollect', 'Креативы: ссылки, скорее всего, уже не работают', 'Срезу ' + Math.round(s.age_days) + ' дн., ссылки Meta на картинки живут несколько дней. Выводы о креативах сейчас только по тексту и формату.', 'Собрать срез заново и сразу после чистки скачать креативы (fetch_creatives.py).');
     else if (!s.manifest) add('creatives', 'Скачать и разметить креативы лидеров', 'Выводы о креативах сейчас только по тексту и формату объявлений: что в кадре, цена и оффер на картинке, хук первых секунд роликов неизвестны.', 'python fetch_creatives.py <срез> --top-advertisers 10 --limit 30 --videos 10, затем разметить по references/creatives.md и проверить: node creatives.js lint <срез>.', { urgent: true, needs: curateFirst });
     else if (s.labeled < s.downloaded) add('creatives_label', 'Разметить скачанные креативы', 'Скачано ' + s.downloaded + ', размечено ' + s.labeled + ': блок «Что на креативах» считается только по размеченным.', 'Просмотреть картинки и раскадровки, дописать creatives.json, node creatives.js lint <срез>.');
-    if (s.curated && s.has_page_id && !s.pages_of) add('pages_of', 'Собрать все объявления конкурентов (--pages-of)', 'Поиск по словам видит у конкурента только объявления с этими словами, обычно в 3-4 раза меньше, чем у него есть.', 'python scrape.py --pages-of <срез> --out <новая папка>', { needs: 'только по просьбе пользователя: новые запросы к Meta' });
+    if (s.curated && s.has_page_id && !s.pages_of && !s.full_slice) add('pages_of', 'Второй этап: все объявления конкурентов (--pages-of)', 'Поиск по словам видит у конкурента только объявления с этими словами, обычно в 3-4 раза меньше, чем у него есть. Хуки, долгожители, кампании и креативы точнее по полному сбору.', 'python scrape.py --pages-of <срез> (до 15 крупнейших конкурентов, в папку <срез>-full; --pages-limit 0 для всех), затем креативы, отчёт и экспорт по <срез>-full.', { urgent: true, needs: curateFirst || 'новые запросы к Meta, по одному на конкурента' });
+    if (s.full_slice) add('use_full', 'Отчёт строить по полному сбору', 'Рядом лежит второй этап (' + s.full_slice + '): там все объявления конкурентов, а запросы и полнота выборки взяты из этого среза.', 'node report.js ' + s.full_slice + ', креативы, HTML и Excel тоже по нему.', { urgent: true });
+    if (s.pages_of && s.search_only > 0) add('pages_rest', 'Дособрать остальных конкурентов целиком', 'Все объявления собраны не у всех: у ' + s.search_only + ' конкурентов в отчёте только объявления из поиска, их доли занижены.', 'python scrape.py --pages-of <исходный срез> --out <этот срез> --pages-limit 0 (продолжит с несобранных, партиями по 15 с паузой).', { needs: 'новые запросы к Meta, по одному на конкурента' });
     if (s.blocked) add('resume', 'Дособрать запросы, которые не успели', 'Meta остановила сбор (капча или окно входа): в срезе ' + (s.queries || 0) + ' запросов, ещё ' + (s.queries_remaining || 0) + ' не выполнены.', 'Подождать несколько часов, затем запустить только оставшиеся запросы из run.json (queries_remaining) с --delay 6 и больше, в отдельную папку; обхода капчи нет.', { urgent: true });
     if (s.rate_limited > 0) add('rate_limited', 'Лимит Meta по ' + s.rate_limited + ' из ' + s.queries + ' запросов', 'По этим запросам собрана только первая партия (~30 объявлений), а не всё, что показывает Библиотека.', 'Повторить сбор позже или собрать в браузерном режиме (references/browser-mode.md); лимит не обходить.');
     if (s.ig_unchecked > 0) add('profiles', 'Проверить шапки профилей Instagram', 'Реклама ' + s.ig_profiles + ' профилей Instagram ведёт в профиль (не проверено ' + s.ig_unchecked + '): воронка часто идёт дальше по ссылке в шапке (Telegram-канал или бот, закрытая группа, сайт, Taplink). Без этого «Instagram-профиль» выглядит конечной точкой.', 'node profiles.js list <срез>, открыть профили в браузере, ссылки из шапки записать: node profiles.js set <срез> <ник> --link <url> (или --status no_links / private / login_wall).', { needs: curateFirst || 'только с согласия пользователя: открывает Instagram в браузере' });
@@ -2138,7 +2193,7 @@
   const installResult = installBrowser();
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { igHandleOf, nextStepDoor, profileFunnel, scrubNote, ctaLabel, CTA_LABELS, geoCheck, HOOK_PATTERNS, payerDiffers, pick, domainOf, resultCountOf, libraryCount, completeness, robustness, buildQueries, firstNonEmptyCard, normalizeAd, classifyDoor, buildReport, toCsv, parseCsv, diffSnapshots, siteFacts, compareAdVsSite, isTrackerLink, earlyProducts, queryMatch, checkClientFit, serviceEconomics, lintHypotheses, checkFacts, metricValue, prioritizeHypotheses, planTests, applyCuration, queryStats, currencyForCountry, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, queryLang, isEuCountry, pickEuAds, parseEuDetails, euSummary, strengthOf, CREATIVE_TAGS, creativeMedia, selectCreatives, lintCreatives, creativesSummary, videoFramePlan, aspectOf };
+    module.exports = { collectedPages, withSearchRows, searchVsFull, igHandleOf, nextStepDoor, profileFunnel, scrubNote, ctaLabel, CTA_LABELS, geoCheck, HOOK_PATTERNS, payerDiffers, pick, domainOf, resultCountOf, libraryCount, completeness, robustness, buildQueries, firstNonEmptyCard, normalizeAd, classifyDoor, buildReport, toCsv, parseCsv, diffSnapshots, siteFacts, compareAdVsSite, isTrackerLink, earlyProducts, queryMatch, checkClientFit, serviceEconomics, lintHypotheses, checkFacts, metricValue, prioritizeHypotheses, planTests, applyCuration, queryStats, currencyForCountry, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, queryLang, isEuCountry, pickEuAds, parseEuDetails, euSummary, strengthOf, CREATIVE_TAGS, creativeMedia, selectCreatives, lintCreatives, creativesSummary, videoFramePlan, aspectOf };
   }
 
   return installResult;
