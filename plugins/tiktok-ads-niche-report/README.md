@@ -40,6 +40,12 @@ competitors do.
 - Hooks and prices counted on **unique videos** (advertisers upload one video
   dozens of times; 189 ads can be 15 advertisers), with a strength label per
   hook (strong / moderate / weak) and the copies of a video shown as scaling.
+- How firm the picture is (Ad Library): how much of the market the queries saw
+  (TikTok's own result count per query and a Chao2 estimate of how many
+  advertisers such queries can find), 95% intervals for the shares, which
+  conclusions rest on one big advertiser or on the disputed ones, an effort
+  index (unique videos shown now and the lower bound of their reach, not
+  budget) and what competitors tried and switched off within two weeks.
 - Videos cut into storyboards (hook 0–3 s, quarters, end) with a tag vocabulary
   (hook type, format, face in the first second, text overlay, end CTA).
 - Leaders' landing pages next to their ads (promised vs on the page, prices,

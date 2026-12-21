@@ -172,6 +172,11 @@ function buildHtml(m) {
     out.push(bars('Охват (уникальных пользователей)', sorted(r.reach_buckets), total));
     out.push(bars('Категория (TikTok)', sorted(r.categories).slice(0, 8), total));
     out.push('</div>');
+    const da = r.doors_by_advertiser || {}, ha = Object.fromEntries(Object.entries(r.hook_advertisers || {}).filter(([, n]) => n > 0));
+    if (r.advertisers && Object.keys(da).length) {
+      const byAdv = o => Object.entries(o).sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, n]) => esc(k) + ': ' + n + ' из ' + r.advertisers).join('; ');
+      out.push('<p class="mut">По рекламодателям (сколько рекламодателей используют): двери — ' + byAdv(da) + (Object.keys(ha).length ? '; хуки — ' + byAdv(ha) : '') + '. «Куда ведёт» выше считается по уникальным роликам.</p>');
+    }
     const t = r.targeting || {};
     if (t.ads_with_details) {
       out.push(`<h2>Таргетинг (${esc(t.ads_with_details)} объявл. с деталями)</h2><div class="grid">`);
@@ -192,6 +197,14 @@ function buildHtml(m) {
       link(p.library_url, p.page), ...(hasTypes ? [esc(types[p.page] || '')] : []), esc(p.tt_handle ? '@' + p.tt_handle + (p.tt_followers ? ' · ' + p.tt_followers : '') : ''),
       esc(p.ads), esc(p.active_ads), esc(p.longest_run_days), esc(p.reach_max), esc(p.doors), p.landing ? extLink(p.landing, p.sites) : (p.sites ? domainLinks(p.sites) : esc(p.tracker ? 'через трекер кликов' : ''))
     ])));
+    const ef = r.effort;
+    if (ef && ef.top && ef.top.length >= 2) {
+      const pc = x => Math.round(100 * x) + '%';
+      out.push('<h3>Усилия рекламодателей (не бюджет)</h3><p class="mut">Число объявлений завышает тех, кто загружает копии одного ролика. Здесь: уникальные ролики в показе за последние ' + esc((r.status_counts || {}).active_days || 7) + ' дн. (копии одного ролика это один ролик) и сумма нижних границ охвата всех объявлений рекламодателя в срезе: показов было не меньше. Бюджет Библиотека не показывает: это способ сравнить рекламодателей, а не деньги. «Дней роликов»: сколько дней идут эти ролики в сумме.</p>');
+      out.push(table(['Рекламодатель', 'Роликов в показе', 'Объявл. в показе', 'Доля роликов', 'Доля объявлений', 'Охват, не меньше', 'Доля охвата', 'Дней роликов'], ef.top.map(e => [
+        esc(e.page), esc(e.campaigns_live), esc(e.ads_live), esc(pc(e.share)), esc(pc(e.ads_share)), esc(e.reach_min), esc(pc(e.reach_share)), esc(e.creative_days)
+      ])));
+    }
     const pf = r.profile_funnel;
     if (pf && pf.profiles) {
       const STATUS = { ok: 'ссылки есть', no_links: 'ссылок нет', private: 'закрытый профиль', not_found: 'профиля нет', login_wall: 'не открылся без входа', unchecked: 'не проверено' };
@@ -207,6 +220,14 @@ function buildHtml(m) {
     if ((r.longrun || []).length) {
       out.push('<h2>Долгожители</h2><p class="mut">Дольше всего показывались (первый–последний показ); не больше 2 на рекламодателя. Долгий показ — сильный сигнал, но не гарантия эффективности. «Копий» — сколько раз рекламодатель загрузил этот же текст.</p>');
       out.push(table(['Рекламодатель', 'Дней', 'Активно', 'Копий', 'Охват', 'Цель', 'Куда', 'Текст'], r.longrun.map(l => [esc(l.page), esc(l.run_days), l.active ? 'да' : 'нет', esc(l.copies), esc(l.reach), esc(l.objective), esc(l.door), link(l.url, l.text)])));
+    }
+    const sv = r.survival;
+    if (sv && sv.eligible) {
+      const pc = x => Math.round(100 * x) + '%';
+      out.push('<h2>Что пробовали и бросили</h2><p class="mut">Уникальных роликов, впервые показанных не позже чем за ' + esc(sv.days) + ' дней до среза: ' + esc(sv.eligible) + '; из них перестали показывать быстрее чем за ' + esc(sv.days) + ' дней: ' + esc(sv.killed) + ' (' + esc(pc(sv.rate)) + '). Чем выше доля у формата, двери или хука, тем чаще его выключали быстро, как неудачный тест. Группа из 1-2 рекламодателей это их привычка, а не вывод о нише; группы меньше 5 роликов не показаны.</p>');
+      const rowsOf = (label, list) => list.map(g => [esc(label), esc(g.value), esc(g.ads), esc(g.killed), esc(pc(g.rate)), esc(g.advertisers)]);
+      const all = [...rowsOf('Формат', sv.by_format), ...rowsOf('Дверь', sv.by_door), ...rowsOf('Хук', sv.by_hook.slice(0, 10))];
+      if (all.length) out.push(table(['Показатель', 'Значение', 'Роликов', 'Выключено быстро', 'Доля', 'Рекламодателей'], all));
     }
     if ((r.scaled_copies || []).length || (r.creative_clusters || []).length) {
       out.push('<h2>Копии и сети</h2><div class="grid">');
@@ -234,8 +255,37 @@ function buildHtml(m) {
 
   if ((m.query_stats || []).length) {
     const curated = m.query_stats.some(q => q.relevant_advertisers !== null);
-    out.push('<h2>Запросы</h2>' + table(['Запрос', 'Собрано', 'Всего в выдаче', 'Рекламодателей', ...(curated ? ['Из них конкуренты'] : []), 'Неполно'], m.query_stats.map(q => [
-      esc(q.query), esc(q.ads), num(q.library_total), esc(q.advertisers), ...(curated ? [num(q.relevant_advertisers)] : []), q.capped ? chip('верх выдачи', 'warn') : ''])));
+    const hasTotal = m.query_stats.some(q => q.library_total);
+    out.push('<h2>Запросы</h2>' + table(['Запрос', 'Собрано', 'Всего в выдаче', ...(hasTotal ? ['Собрано, %'] : []), 'Рекламодателей', ...(curated ? ['Из них конкуренты'] : []), 'Неполно'], m.query_stats.map(q => [
+      esc(q.query), esc(q.ads), num(q.library_total), ...(hasTotal ? [q.coverage === null || q.coverage === undefined ? '-' : esc(Math.round(100 * q.coverage) + '%')] : []), esc(q.advertisers), ...(curated ? [num(q.relevant_advertisers)] : []), q.capped ? chip('верх выдачи', 'warn') : ''])));
+  }
+
+  // How much of the market the queries saw and how firm the shares are (Ad Library): the reader judges the numbers above by this.
+  const cp = r.completeness, rb = r.robustness;
+  if (!cc && ((cp && cp.queries) || (rb && rb.shares.length))) {
+    out.push('<h2>Насколько устойчивы цифры</h2>');
+    if (cp && cp.queries) {
+      const unit = cp.unit === 'competitors' ? 'конкурентов' : 'рекламодателей';
+      out.push('<p class="mut">Запросов: ' + esc(cp.queries) + ', найдено ' + unit + ': ' + esc(cp.advertisers) + '; только одним запросом: ' + esc(cp.found_by_one_query) + ', двумя: ' + esc(cp.found_by_two_queries) + '.' +
+        (cp.estimated_total ? ' Оценка Chao2 (нижняя граница числа рекламодателей, которых можно найти такими запросами): ~' + esc(cp.estimated_total) + ', найдено ~' + esc(Math.round(100 * cp.share_seen)) + '%. Вероятность, что следующий такой запрос не принесёт нового рекламодателя: ~' + esc(Math.round(100 * cp.sample_coverage)) + '%. Оценка честна для запросов-синонимов одного товара; если запросы про разные услуги, каждый ищет свой рынок и число завышено.' : ' Для оценки полноты нужно хотя бы 3 запроса и 5 рекламодателей.') +
+        (cp.library ? ' TikTok показывает по ' + esc(cp.library.queries) + ' запросам ~' + esc(cp.library.library_ads) + ' объявлений, собрано ' + esc(cp.library.collected_ads) + ' (' + esc(Math.round(100 * cp.library.share)) + '%; копии одного ролика TikTok считает отдельно).' : '') + '</p>');
+      if (cp.curve.length >= 2) out.push('<div class="grid">' + bars('Новых ' + unit + ' по запросам (в порядке сбора)', cp.curve.map(c => [c.query, c.new_advertisers]), Math.max(1, cp.advertisers)) + '</div>');
+    }
+    if (rb && rb.shares.length) {
+      const METRIC = { door: 'Дверь', format: 'Формат', hook: 'Хук' };
+      const pc = x => Math.round(100 * x) + '%';
+      const alt = rb.disputed_mode === 'without' ? 'without_disputed' : 'with_disputed';
+      const altHead = rb.disputed_mode === 'without' ? 'Без спорных' : 'Со спорными';
+      out.push('<p class="mut">Доля рекламодателей, у которых это есть (по уникальным роликам), и 95% интервал: насколько доля может сдвинуться, если бы в выборку попали другие рекламодатели того же рынка (пересчёт 1000 случайных выборок рекламодателей). Широкий интервал значит, что вывод держится на нескольких рекламодателях. Дверь без деталей объявления и формат без ссылок на медиа не считаются.' +
+        (rb.disputed_mode ? ' «' + altHead + '»: та же доля, если ' + esc(rb.disputed_advertisers) + (rb.disputed_mode === 'without' ? ' спорных рекламодателей убрать из конкурентов.' : ' спорных рекламодателей считать конкурентами.') : '') + '</p>');
+      out.push(table(['Показатель', 'Значение', 'Рекламодателей', 'Доля', '95% интервал', ...(rb.disputed_mode ? [altHead] : [])], rb.shares.map(x => [
+        esc(METRIC[x.metric] || x.metric), esc(x.value), esc(x.advertisers), esc(pc(x.share)), esc(pc(x.low) + '–' + pc(x.high)), ...(rb.disputed_mode ? [esc(pc(x[alt]))] : [])
+      ])));
+      if (rb.leader && rb.leader.changes.length) {
+        out.push('<p class="mut">Доли по уникальным роликам с самым крупным рекламодателем и без него (' + esc(pc(rb.leader.share)) + ' роликов выборки): ' + esc(rb.leader.page) + '. Если доля сильно меняется, она описывает его, а не нишу.</p>');
+        out.push(table(['Показатель', 'Значение', 'С ним', 'Без него'], rb.leader.changes.map(c => [esc(METRIC[c.metric] || c.metric), esc(c.value), esc(pc(c.with)), esc(pc(c.without))])));
+      }
+    }
   }
 
   const v = m.visuals;

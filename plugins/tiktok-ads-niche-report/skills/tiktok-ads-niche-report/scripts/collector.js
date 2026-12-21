@@ -583,14 +583,149 @@
     const limited = new Set(opts.limited || []);
     const pagesOf = (rows, q) => new Set(rows.filter(r => (r.kws || []).includes(q)).map(r => r.page || r.id));
     const totals = opts.totals || {};
-    return queries.map(q => ({
-      query: q,
-      ads: allRows.filter(r => (r.kws || []).includes(q)).length,
-      library_total: totals[q] ?? null,
-      advertisers: pagesOf(allRows, q).size,
-      relevant_advertisers: opts.curated ? pagesOf(keptRows, q).size : null,
-      capped: limited.has(q)
-    }));
+    return queries.map(q => {
+      const ads = allRows.filter(r => (r.kws || []).includes(q)).length;
+      const lib = Object.hasOwn(totals, q) && Number.isFinite(totals[q]) ? totals[q] : null;
+      return {
+        query: q,
+        ads,
+        library_total: lib,
+        coverage: lib ? Math.min(1, Math.round(100 * ads / lib) / 100) : null, // the share of TikTok's own count collected
+        advertisers: pagesOf(allRows, q).size,
+        relevant_advertisers: opts.curated ? pagesOf(keptRows, q).size : null,
+        capped: limited.has(q)
+      };
+    });
+  }
+
+  // ---- How much of the market a snapshot sees (Ad Library) ----
+  // Each query is a sample of the advertisers the Library can show for such words. An advertiser that only one query
+  // found says more are still unseen; one found by two says the queries overlap. Chao2 (Chao 1987, incidence data) turns
+  // that into a lower bound of how many advertisers such queries can find, and sample coverage (Chao & Jost 2012) into
+  // the chance that the next query brings no new advertiser. Queries are not random samples: a rough lower bound.
+  // rows: the advertisers the report is about (after curation); opts: { queries (run order), stats (queryStats), curated }.
+  function completeness(rows, opts = {}) {
+    const order = [...new Set([...(opts.queries || []), ...rows.flatMap(r => r.kws || [])])];
+    const inc = new Map();
+    for (const r of rows) for (const q of r.kws || []) { const s = inc.get(r.page) || new Set(); s.add(q); inc.set(r.page, s); }
+    const seen = new Set();
+    const curve = order.map(q => {
+      let fresh = 0;
+      for (const [p, s] of inc) if (s.has(q) && !seen.has(p)) { seen.add(p); fresh++; }
+      return { query: q, new_advertisers: fresh, total: seen.size };
+    });
+    const m = order.length, S = inc.size;
+    const sizes = [...inc.values()].map(s => s.size);
+    const Q1 = sizes.filter(x => x === 1).length, Q2 = sizes.filter(x => x === 2).length, U = sizes.reduce((a, b) => a + b, 0);
+    const r2 = x => Math.round(100 * x) / 100;
+    let estimate = null, coverage = null;
+    if (m >= 3 && S >= 5) {
+      const k = (m - 1) / m;
+      estimate = Math.round(S + (Q2 > 0 ? k * Q1 * Q1 / (2 * Q2) : k * Q1 * (Q1 - 1) / 2));
+      const d = (m - 1) * Q1 + 2 * Q2;
+      coverage = U && d ? 1 - (Q1 / U) * ((m - 1) * Q1 / d) : 1;
+    }
+    const lib = (opts.stats || []).filter(q => q.library_total);
+    const libAds = lib.reduce((a, q) => a + q.library_total, 0), gotAds = lib.reduce((a, q) => a + Math.min(q.ads, q.library_total), 0);
+    return {
+      unit: opts.curated ? 'competitors' : 'advertisers',
+      queries: m,
+      advertisers: S,
+      found_by_one_query: Q1,
+      found_by_two_queries: Q2,
+      estimated_total: estimate,
+      share_seen: estimate ? r2(Math.min(1, S / estimate)) : null,
+      sample_coverage: coverage === null ? null : r2(coverage),
+      last3_new: curve.slice(-3).reduce((a, c) => a + c.new_advertisers, 0),
+      curve,
+      library: lib.length ? { queries: lib.length, library_ads: libAds, collected_ads: gotAds, share: libAds ? r2(gotAds / libAds) : null } : null
+    };
+  }
+
+  // The lower bound of a reach range: "1K-10K" -> 1000, "10M+" -> 10000000, "0-1K" -> 0; unknown -> 0.
+  function reachMin(s) {
+    const m = String(s || '').toUpperCase().replace(/\s/g, '').match(/^(\d{1,9}(?:\.\d{1,3})?)([KMB]?)/);
+    return m ? Math.round(+m[1] * ({ K: 1e3, M: 1e6, B: 1e9 }[m[2]] || 1)) : 0;
+  }
+  // Video or pictures (a carousel or one image); '' when the snapshot has no media links (older snapshots).
+  const formatOf = r => (r.video_url ? 'Видео' : (r.image_urls || r.image_url) ? 'Картинки' : '');
+
+  // ---- How firm the shares are (Ad Library) ----
+  // A share of 12 advertisers moves a lot when one of them is swapped. Per advertiser: which doors, formats and hooks its
+  // unique creatives use (copies of one video count once); the share of advertisers with each and its 95% interval from
+  // resampling advertisers (bootstrap, seeded, so every rebuild gives the same numbers). Unknown values (a door without
+  // details, a format without media links) are not traits. leader: the creative-weighted shares (what the report counts)
+  // without the advertiser with the most unique creatives, kept only when the leading value changes or a share moves by 15
+  // points or more. opts.altRows: the same rows with the other decision on the disputed advertisers (added when they are
+  // out of the report, removed when they are in it; opts.altMode 'with' or 'without'), so the reader sees whether that
+  // decision changes a conclusion.
+  function seededRandom(seed) {
+    let s = seed >>> 0;
+    return () => { s = (s + 0x6D2B79F5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  function robustness(rowsIn, opts = {}) {
+    const rows = uniqueTexts(rowsIn).uniqRows;
+    const hp = hookPatterns(opts);
+    const keysOf = r => {
+      const door = classifyDoor(r), fmt = formatOf(r);
+      return [...(fmt ? ['format:' + fmt] : []), ...(door !== 'Не проверено' ? ['door:' + door] : []), ...Object.keys(hp).filter(k => hp[k].test(textOf(r).slice(0, MAX_TEXT))).map(k => 'hook:' + k)];
+    };
+    const traitsOf = rs => { const t = new Map(); for (const r of rs) { const s = t.get(r.page) || new Set(); keysOf(r).forEach(k => s.add(k)); t.set(r.page, s); } return t; };
+    const traits = traitsOf(rows);
+    const pages = [...traits.keys()];
+    const n = pages.length;
+    if (n < 3) return null;
+    const r2 = x => Math.round(100 * x) / 100;
+    const all = {};
+    for (const s of traits.values()) for (const k of s) all[k] = (all[k] || 0) + 1;
+    const pick = (prefix, k) => Object.entries(all).filter(([key]) => key.startsWith(prefix)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, k).map(([key]) => key);
+    const keys = [...pick('door:', 3), ...pick('format:', 2), ...pick('hook:', 6)];
+    const rnd = seededRandom(opts.seed || 20261219);
+    const B = opts.draws || 1000;
+    const draws = Object.fromEntries(keys.map(k => [k, []]));
+    const has = pages.map(p => traits.get(p));
+    for (let b = 0; b < B; b++) {
+      const hits = Object.fromEntries(keys.map(k => [k, 0]));
+      for (let i = 0; i < n; i++) { const s = has[Math.floor(rnd() * n)]; for (const k of keys) if (s.has(k)) hits[k]++; }
+      for (const k of keys) draws[k].push(hits[k] / n);
+    }
+    const q = (a, p) => a[Math.min(a.length - 1, Math.max(0, Math.round(p * (a.length - 1))))];
+    const mode = opts.altMode === 'without' ? 'without' : 'with';
+    const field = mode === 'without' ? 'without_disputed' : 'with_disputed';
+    const alt = Array.isArray(opts.altRows) ? traitsOf(uniqueTexts(opts.altRows).uniqRows) : null;
+    const altShare = k => { let c = 0; for (const s of alt.values()) if (s.has(k)) c++; return alt.size ? c / alt.size : 0; };
+    const split = k => { const i = k.indexOf(':'); return [k.slice(0, i), k.slice(i + 1)]; };
+    const shares = keys.map(k => {
+      const s = draws[k].sort((a, b) => a - b);
+      const [metric, value] = split(k);
+      const row = { metric, value, advertisers: all[k], share: r2(all[k] / n), low: r2(q(s, 0.025)), high: r2(q(s, 0.975)) };
+      if (alt) row[field] = r2(altShare(k));
+      return row;
+    });
+    // creative-weighted shares with and without the advertiser with the most unique creatives
+    const byPage = {};
+    rows.forEach(r => { byPage[r.page] = (byPage[r.page] || 0) + 1; });
+    const [topPage, topN] = Object.entries(byPage).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+    let leader = null;
+    if (rows.length && topN / rows.length >= 0.1) {
+      const rest = rows.filter(r => r.page !== topPage);
+      const unitShares = rs => { const c = {}; rs.forEach(r => keysOf(r).forEach(k => { c[k] = (c[k] || 0) + 1; })); return Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v / rs.length])); };
+      const withAll = unitShares(rows), without = unitShares(rest);
+      const lead = (o, prefix) => Object.entries(o).filter(([k]) => k.startsWith(prefix)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+      const changes = [];
+      for (const prefix of ['format:', 'door:']) {
+        const a = lead(withAll, prefix), b = lead(without, prefix);
+        if (a && b && a[0] !== b[0]) changes.push({ metric: split(a[0])[0], value: split(a[0])[1], with: r2(a[1]), without: r2(without[a[0]] || 0), new_leader: split(b[0])[1] });
+      }
+      for (const k of Object.keys(withAll)) {
+        const d = (without[k] || 0) - withAll[k];
+        if (Math.abs(d) >= 0.15 && !changes.some(c => c.metric + ':' + c.value === k)) changes.push({ metric: split(k)[0], value: split(k)[1], with: r2(withAll[k]), without: r2(without[k] || 0) });
+      }
+      changes.sort((x, y) => Math.abs(y.without - y.with) - Math.abs(x.without - x.with));
+      leader = { page: topPage, creatives: topN, share: r2(topN / rows.length), changes: changes.slice(0, 6) };
+    }
+    const disputedShifts = alt ? shares.filter(s => Math.abs(s[field] - s.share) >= 0.1) : [];
+    return { advertisers: n, creatives: rows.length, draws: B, shares, leader, disputed_mode: alt ? mode : null, disputed_advertisers: alt ? Math.abs(alt.size - n) : 0, disputed_shifts: disputedShifts };
   }
 
   // ---- Warnings next to the numbers ----------------------------------------------
@@ -632,6 +767,17 @@
     if (info.source === 'library' && dom && dom.ads >= 5 && dom.share >= 0.3 && (info.advertisers || 0) >= 2) add('dominant_advertiser', 'warn', 'Рекламодатель «' + dom.page + '» даёт ' + Math.round(dom.share * 100) + '% объявлений выборки (' + dom.ads + ' объявлений, уникальных роликов ' + dom.creatives + '): доли двери, возраста и свежих запусков по объявлениям отражают в основном его. Смотри доли по рекламодателям (doors_by_advertiser), а не число объявлений.');
     const noisy = stats.filter(q => info.curated && q.relevant_advertisers !== null && q.relevant_advertisers !== undefined && q.advertisers >= 5 && q.relevant_advertisers / q.advertisers < 0.3);
     if (info.source === 'library' && noisy.length) add('noisy_queries', 'warn', 'Запросы, где конкурентов меньше 30% рекламодателей: ' + noisy.map(q => '«' + q.query + '» (' + q.relevant_advertisers + ' из ' + q.advertisers + ')').join(', ') + '. Скорее всего запрос назван поводом или адресатом, а не товаром: замени его названием товара и его синонимами (node suggest_queries.js <срез>).');
+    const pctOf = x => Math.round(100 * x) + '%';
+    const rb = info.source === 'library' ? info.robustness : null;
+    const METRIC = { format: 'формат', door: 'дверь', hook: 'хук' };
+    if (rb && rb.leader && rb.leader.changes.length) add('leader_changes', 'warn', 'Без рекламодателя «' + rb.leader.page + '» (' + pctOf(rb.leader.share) + ' уникальных роликов) доли по роликам меняются: ' + rb.leader.changes.map(c => (METRIC[c.metric] || c.metric) + ' «' + c.value + '» ' + pctOf(c.with) + ' → ' + pctOf(c.without) + (c.new_leader ? ' (первым становится «' + c.new_leader + '»)' : '')).join('; ') + '. Эти доли описывают его, а не нишу: в выводах опирайся на доли по рекламодателям (блок «Насколько устойчивы цифры»).');
+    if (rb && rb.disputed_shifts && rb.disputed_shifts.length) {
+      const f = rb.disputed_mode === 'without' ? 'without_disputed' : 'with_disputed';
+      add('disputed_changes', 'warn', (rb.disputed_mode === 'without' ? 'Если спорных рекламодателей (' + rb.disputed_advertisers + ') убрать из конкурентов' : 'Если спорных рекламодателей (' + rb.disputed_advertisers + ') считать конкурентами') + ', доли рекламодателей меняются: ' + rb.disputed_shifts.map(s => (METRIC[s.metric] || s.metric) + ' «' + s.value + '» ' + pctOf(s.share) + ' → ' + pctOf(s[f])).join('; ') + '. Решение по спорным влияет на выводы: обсуди их с пользователем до гипотез.');
+    }
+    const cp = info.source === 'library' ? info.completeness : null;
+    if (cp && cp.share_seen !== null && cp.share_seen < 0.7) add('not_saturated', 'warn', 'Запросы, скорее всего, нашли не весь рынок: найдено ' + cp.advertisers + (cp.unit === 'competitors' ? ' конкурентов' : ' рекламодателей') + ', ' + cp.found_by_one_query + ' из них нашёл только один запрос. По оценке Chao2 таких рекламодателей не меньше ~' + cp.estimated_total + ' (найдено ~' + pctOf(cp.share_seen) + '). Добавь запросы-синонимы товара и соседние формулировки. Оценка грубая: запросы не случайная выборка. Она честна для запросов-синонимов одного товара или услуги; если запросы про разные услуги или товары, каждый ищет свой рынок, и число завышено, но вывод «рынок виден не весь» остаётся.');
+    if (cp && cp.library && cp.library.library_ads >= 100 && cp.library.share < 0.3) add('library_coverage', 'info', 'TikTok показывает по запросам около ' + cp.library.library_ads + ' объявлений, собрано ' + cp.library.collected_ads + ' (' + pctOf(cp.library.share) + '): это верх выдачи по каждому запросу, а не весь рынок. Копии одного ролика TikTok считает отдельно, поэтому по уникальным роликам доля выше, но порядок такой.');
     if (info.currencyUnknown) add('currency_unknown', 'warn', 'Для страны ' + info.currencyUnknown + ' нет правила валюты, поэтому цены в тексте объявлений не считаются. Задай "currency" в niche.json (например "EUR", "NOK") и пересобери отчёт.');
     const capped = stats.filter(q => q.capped);
     if (capped.length) add('capped', 'info', 'По ' + capped.length + ' из ' + stats.length + ' запросов собрана только часть выдачи (лимит страниц за прогон): ' + capped.map(q => q.query).join(', ') + '.');
@@ -664,6 +810,7 @@
     if (s.source === 'cc' && !s.curated) add('curate_cc', 'Убрать нерелевантные объявления (curation.json → exclude_ids)', 'Отрасль в Creative Center широкая: в подборку попадают соседние товары и услуги.', 'Просмотреть объявления, id лишних записать в curation.json → "exclude_ids".');
     if (!s.preset && !s.niche) add('niche_hooks', 'Хуки ниши в niche.json', 'Для ниши нет пресета: посчитаны только базовые хуки.', 'Записать niche.json рядом с ads.csv (extra_hooks, noise, currency) и пересобрать отчёт.');
     if (s.source === 'library' && s.curated && typeof s.advertisers === 'number' && s.advertisers < SMALL_SAMPLE) add('few_competitors', 'Конкурентов меньше ' + SMALL_SAMPLE + ': расширить, а не углублять', 'После чистки ' + s.advertisers + ' конкурентов: хуки и форматы на такой выборке это гипотезы. Полезнее добавить запросы-синонимы товара и другие страны Ad Library, чем разбирать креативы.', 'Добавить запросы по названию товара и его синонимам (не по поводу и не по адресату), затем снова чистка и suggest_queries.js; сравнить страны: node geo_compare.js <срез1> <срез2>.', { urgent: true });
+    if (s.source === 'library' && typeof s.share_seen === 'number' && s.share_seen < 0.7) add('more_queries', 'Добавить запросы: рынок не исчерпан', 'По оценке Chao2 запросы нашли около ' + Math.round(100 * s.share_seen) + '% рекламодателей, которых можно найти такими словами: многих находит только один запрос. Выводы о нише опираются на неполный список.', 'Добавить 3-5 запросов: синонимы товара, другие языки, разговорные названия (слова из текстов найденных конкурентов), затем снова чистка; новые запросы к TikTok только по просьбе пользователя.', { needs: 'только по просьбе пользователя: новые запросы к TikTok' });
     if (s.ig_unchecked > 0) add('profiles', 'Проверить шапки профилей Instagram', 'Реклама ' + s.ig_profiles + ' профилей Instagram ведёт в профиль (не проверено ' + s.ig_unchecked + '): воронка часто идёт дальше по ссылке в шапке (Telegram-канал или бот, закрытая группа, сайт, Taplink). Без этого «профиль Instagram» выглядит конечной точкой.', 'node profiles.js list <срез>, открыть профили в браузере, ссылки из шапки записать: node profiles.js set <срез> <ник> --link <url> (или --status no_links / private / login_wall).', { needs: s.curated ? 'только с согласия пользователя: открывает Instagram в браузере' : 'сначала отобрать конкурентов (curation.json)' });
     if (s.source === 'library' && s.unchecked > 0) add('details', 'Открыть детали лидеров (CTA, ссылка, цель, таргетинг)', 'У ' + s.unchecked + ' объявлений неизвестно, куда ведёт реклама, какой CTA и на кого таргет.', 'python scripts/details.py <срез> --limit 40 (или __tti.details() в браузере).', { needs: s.curated ? '' : 'сначала отобрать конкурентов (curation.json)' });
     if (!s.manifest && s.age_days > CREATIVE_LINK_DAYS) add('creatives_recollect', 'Креативы: ссылки, скорее всего, уже не работают', 'Срезу ' + Math.round(s.age_days) + ' дн., ссылки TikTok на видео и обложки живут недолго.', 'Собрать срез заново и сразу после чистки скачать креативы.');
@@ -1226,6 +1373,69 @@
     const doorsByAdv = {};
     for (const r of rows) (doorsByAdv[classifyDoor(r)] = doorsByAdv[classifyDoor(r)] || new Set()).add(r.page);
     const geo = cities.length ? { cities: opts.cities, ads: rows.filter(r => cityHit(r, cities)).length, advertisers: pageList.filter(p => p.city_hits > 0).length } : null;
+    // One unique creative = the copies of one video of one advertiser: the first show of the earliest copy, the last show
+    // of the latest, how many copies are still shown, and the sum of the lower bounds of their reach ranges.
+    const creativeMap = new Map();
+    for (const r of rows) {
+      const k = ukey(r);
+      const g = creativeMap.get(k) || { key: k, page: r.page, ads: 0, live: 0, start: Infinity, last: 0, reach_min: 0 };
+      g.ads++;
+      if (active(r)) g.live++;
+      if (r.start) g.start = Math.min(g.start, r.start);
+      if (r.last) g.last = Math.max(g.last, r.last);
+      g.reach_min += reachMin(r.reach);
+      creativeMap.set(k, g);
+    }
+    // Effort, not budget (the Library shows no spend): per advertiser, its unique creatives shown in the last activeDays
+    // days. Copies of one video are one creative, so an advertiser with 40 copies no longer looks forty times bigger.
+    // reach_min: the sum of the lower bounds of the reach of all its ads in the snapshot (each ad's reach is its own
+    // audience, so shows were at least that many). creative_days: how long its live creatives have run in sum.
+    const effortBy = {};
+    let reachTotal = 0;
+    for (const g of creativeMap.values()) {
+      const e = effortBy[g.page] || (effortBy[g.page] = { page: g.page, campaigns_live: 0, ads_live: 0, score: 0, creative_days: 0, reach_min: 0 });
+      e.reach_min += g.reach_min; reachTotal += g.reach_min;
+      if (!g.live) continue;
+      e.campaigns_live++; e.ads_live += g.live; e.score++;
+      e.creative_days += Number.isFinite(g.start) ? Math.max(1, Math.round((now - g.start) / DAY)) : 1;
+    }
+    const liveAds = rows.filter(active).length;
+    const effortList = Object.values(effortBy).filter(e => e.score > 0);
+    const effortTotal = effortList.reduce((a, e) => a + e.score, 0);
+    const effort = {
+      total: effortTotal,
+      live_ads: liveAds,
+      reach_total: reachTotal,
+      top: effortList.sort((a, b) => b.score - a.score || b.reach_min - a.reach_min || b.creative_days - a.creative_days || a.page.localeCompare(b.page)).slice(0, 15)
+        .map(e => ({ ...e, share: share(e.score, effortTotal), ads_share: share(e.ads_live, liveAds), reach_share: share(e.reach_min, reachTotal) }))
+    };
+    // What competitors tried and dropped: of the unique creatives first shown at least 14 days before the snapshot, the
+    // share no longer shown that ran under 14 days, per format, door and hook. A creative only 13 days old has not had
+    // the chance to fail yet, so it is left out. Long survivors alone hide the failed tests; this shows them. Needs 10+
+    // stopped creatives; groups under 5 creatives are not shown; advertisers: how many stand behind a group (1-2 = a habit).
+    const KILL_DAYS = 14;
+    const hp = hookPatterns(opts);
+    const repOf = new Map(uniqRows.map(u => [ukey(u), u]));
+    const groups = [...creativeMap.values()];
+    const stoppedGroups = groups.filter(g => !g.live && g.last);
+    let survival = null;
+    if (stoppedGroups.length >= 10) {
+      const eligible = groups.filter(g => Number.isFinite(g.start) && now - g.start >= KILL_DAYS * DAY);
+      const killed = g => !g.live && g.last && Math.round((g.last - g.start) / DAY) + 1 < KILL_DAYS;
+      const group = f => {
+        const out = {};
+        for (const g of eligible) for (const v of [].concat(f(repOf.get(g.key)))) { if (!v) continue; const e = out[v] || (out[v] = { value: v, ads: 0, killed: 0, pages: new Set() }); e.ads++; if (killed(g)) e.killed++; e.pages.add(g.page); }
+        return Object.values(out).filter(e => e.ads >= 5).map(e => ({ value: e.value, ads: e.ads, killed: e.killed, rate: share(e.killed, e.ads), advertisers: e.pages.size }))
+          .sort((a, b) => b.rate - a.rate || b.ads - a.ads || a.value.localeCompare(b.value));
+      };
+      const k = eligible.filter(killed).length;
+      survival = {
+        days: KILL_DAYS, unit: 'creatives', eligible: eligible.length, killed: k, rate: share(k, eligible.length),
+        by_format: group(formatOf), by_door: group(r => { const d = doorOf.get(ukey(r)); return d === 'Не проверено' ? '' : d; }),
+        by_hook: group(r => Object.keys(hp).filter(h => hp[h].test(textOf(r).slice(0, MAX_TEXT))))
+      };
+    }
+    const hookAdv = Object.fromEntries(Object.entries(hp).map(([h, re]) => [h, new Set(uniqRows.filter(r => re.test(textOf(r).slice(0, MAX_TEXT))).map(r => r.page)).size]));
     return {
       source: 'library',
       ads: rows.length,
@@ -1236,6 +1446,9 @@
       // Doors, CTAs and objectives per unique creative (copies of one video count once).
       doors: cnt(uniqRows.map(classifyDoor)),
       doors_by_advertiser: Object.fromEntries(Object.entries(doorsByAdv).map(([k, v]) => [k, v.size])),
+      hook_advertisers: hookAdv,
+      effort,
+      survival,
       dominant,
       ctas: cnt(uniqRows.filter(r => r.details).map(r => r.cta || '(нет)')),
       objectives: cnt(uniqRows.filter(r => r.details).map(r => objectiveName(r.objective) || '(нет)')),
@@ -1729,7 +1942,7 @@
       HOOK_PATTERNS, LIBRARY_COUNTRIES, isLibraryCountry, sourceForCountry, langsForCountry, currencyForCountry,
       domainOf, normalizeLibraryAd, detailsFromJson, parseDetailText, mergeDetails, normalizeCcAd, parseCcDetailText, objectiveName,
       igHandleOf, nextStepDoor, profileFunnel, scrubNote, buildQueries, classifyDoor, hookPatterns, priceHits, checkClientFit, serviceEconomics, CLIENT_RULES,
-      applyCuration, queryStats, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, strengthOf,
+      applyCuration, queryStats, completeness, robustness, reachMin, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, strengthOf,
       CREATIVE_TAGS, videoFramePlan, aspectOf, creativeMedia, selectCreatives, lintCreatives, creativesSummary,
       pageKey, csvRecords, checkFacts, metricValue, lintHypotheses, TIKTOK_CTAS, CC_INDUSTRIES, COST_NAMES, buildReport,
       siteFacts, compareAdVsSite, pixelsIn, isTrackerLink, queryMatch, payerDiffers, prioritizeHypotheses, planTests, VARIABLE_TYPES, diffSnapshots, runDays, isActive, reachRank, pickForDetails,

@@ -3,6 +3,28 @@
 Entries without a prefix belong to `meta-ads-niche-report`; the TikTok plugin is
 versioned on its own (`tiktok-ads-niche-report`, its tags are prefixed).
 
+## [tiktok-ads-niche-report 0.1.11] - 2026-12-21
+
+The blocks of `meta-ads-niche-report` 0.18.0, for the Ad Library (Creative Center has no advertisers to count). Counted
+per unique video: copies of one video are one creative.
+
+### Added
+- `query_stats` gets `coverage`: the share of TikTok's own result count per query (`totals` in `run.json`, already
+  saved) that was collected. Column "Собрано, %" in HTML and Excel.
+- `report.completeness`: advertisers found by one query and by two, the Chao2 estimate, sample coverage, new advertisers
+  per query, the share of TikTok's count collected. Warnings `not_saturated` and `library_coverage`, next step
+  `more_queries`.
+- `report.robustness`: per door, format (video or pictures) and hook, the share of advertisers and its 95% interval
+  (seeded bootstrap); the shares per unique video without the advertiser with the most videos (`leader_changes`); the
+  disputed advertisers counted the other way (`disputed_mode`: added back when a whitelist leaves them out, removed when
+  they are in the report; `disputed_changes`). A door without details and a format without media links are not traits.
+- `report.effort`: unique videos shown in the last 7 days per advertiser, their ads, the sum of the lower bounds of the
+  reach of its ads (shows were at least that many), creative days. Not budget. HTML table, Excel sheet "Усилия".
+- `report.survival`: of the unique videos first shown 14+ days before the snapshot, the share no longer shown that ran
+  under 14 days, per format, door and hook (needs 10+ stopped videos; a live copy keeps a video alive). HTML section
+  "Что пробовали и бросили", Excel sheet "Выключили быстро".
+- `hook_advertisers` and a by-advertiser line under the structure charts; Ukrainian translations of all the new text.
+
 ## [0.18.0] - 2026-12-21
 
 A more objective picture of the niche: how much of the market the queries saw, how firm the shares are, effort instead

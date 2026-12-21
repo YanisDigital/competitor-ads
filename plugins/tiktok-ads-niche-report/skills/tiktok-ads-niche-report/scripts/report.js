@@ -104,11 +104,27 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
   // Where an Instagram profile leads next (profiles.json from profiles.js); no key when no ad leads to a profile.
   const funnel = source === 'library' ? C.profileFunnel(rows, readJson(path.join(dir, 'profiles.json'))) : null;
   if (funnel) report.profile_funnel = funnel;
+  if (source === 'library') {
+    // How much of the market the queries saw, and how firm the shares are. The disputed advertisers (curation.json →
+    // disputed) are out of the report with a whitelist and in it without one: the check flips that decision.
+    report.completeness = C.completeness(rows, { queries: meta.queries, stats, curated: !!curation });
+    const disputed = new Set(Object.keys((curation && curation.disputed && typeof curation.disputed === 'object' && !Array.isArray(curation.disputed)) ? curation.disputed : {}).map(C.pageKey));
+    let altRows = null, altMode = null;
+    if (disputed.size) {
+      const isDisputed = r => disputed.has(C.pageKey(r.page));
+      if (rows.some(isDisputed)) { altRows = rows.filter(r => !isDisputed(r)); altMode = 'without'; } else {
+        const ids = new Set(rows.map(r => r.id));
+        const extra = allRows.filter(r => isDisputed(r) && !ids.has(r.id) && !(queryEnforced && looseIds.has(r.id)));
+        if (extra.length) { altRows = rows.concat(extra); altMode = 'with'; }
+      }
+    }
+    report.robustness = C.robustness(rows, { ...opts, altRows, altMode });
+  }
   // Details are counted per unique creative: copies of one video share them.
   const creatives = C.uniqueTexts(rows.filter(r => r.source === 'library')).uniqRows;
   const unchecked = creatives.filter(r => !r.details).length;
   const warnings = C.snapshotWarnings({ source, advertisers: report.advertisers, ads: report.ads, creatives: creatives.length, unchecked, queryStats: stats, ts, preset,
-    curated: !!curation, queryCheck, dominant: report.dominant, currencyUnknown: report.prices && report.prices.currency_unknown ? meta.country : '',
+    curated: !!curation, queryCheck, dominant: report.dominant, completeness: report.completeness, robustness: report.robustness, currencyUnknown: report.prices && report.prices.currency_unknown ? meta.country : '',
     curation: curation ? { criterion: cur.criterion, confirmed: cur.confirmed, types_kept: cur.types_kept } : null,
     blocked: meta.blocked || '', queriesDone: (meta.queries || []).length, queriesPlanned: meta.queries_planned })
     .concat(visuals ? visuals.warnings : []);
@@ -122,7 +138,8 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
     cc_details: source === 'cc' && rows.some(r => r.details), library_country: C.isLibraryCountry(meta.country),
     ig_profiles: report.profile_funnel ? report.profile_funnel.profiles : 0, ig_unchecked: report.profile_funnel ? report.profile_funnel.unchecked : 0,
     blocked: !!meta.blocked, queries: (meta.queries || []).length, queries_remaining: (meta.queries_remaining || []).length,
-    empty_market: !!curation && source === 'library' && report.advertisers <= 2
+    empty_market: !!curation && source === 'library' && report.advertisers <= 2,
+    share_seen: report.completeness ? report.completeness.share_seen : null
   });
   return { report, rows, query_check: queryCheck, query_stats: stats, warnings, visuals, next_steps,
     meta: { ...meta, source, ts, preset_title: preset && preset.title, niche_file: niche.niche_file, niche: preset, ...curationMeta } };

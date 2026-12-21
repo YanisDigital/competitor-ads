@@ -252,8 +252,75 @@ def main() -> None:
     sheet("Хуки", ["Блок", "Хук", "Объявл.", "Lift", "Сила сигнала", "Рекламодателей", "Примеры / пометка"], hrows, [20, 26, 9, 7, 12, 14, 90])
 
     qs = d.get("query_stats") or []
-    sheet("Запросы", ["Запрос", "Собрано", "Всего в выдаче", "Рекламодателей", "Из них конкуренты", "Неполно"],
-          [[q["query"], q["ads"], q["library_total"], q["advertisers"], q["relevant_advertisers"], "да" if q["capped"] else ""] for q in qs], [30, 9, 12, 12, 14, 9])
+    pct = lambda x: None if x is None else round(100 * x)
+    sheet("Запросы", ["Запрос", "Собрано", "Всего в выдаче", "Собрано, %", "Рекламодателей", "Из них конкуренты", "Неполно"],
+          [[q["query"], q["ads"], q["library_total"], pct(q.get("coverage")), q["advertisers"], q["relevant_advertisers"], "да" if q["capped"] else ""] for q in qs], [30, 9, 12, 11, 12, 14, 9])
+
+    if not cc:
+        # How much of the market the queries saw, how firm the shares are (Ad Library)
+        cp, rb = r.get("completeness"), r.get("robustness")
+        if (cp and cp.get("queries")) or (rb and rb.get("shares")):
+            metric = {"door": "Дверь", "format": "Формат", "hook": "Хук"}
+            mode = (rb or {}).get("disputed_mode")
+            alt_key = "without_disputed" if mode == "without" else "with_disputed"
+            alt_head = ["Без спорных, %" if mode == "without" else "Со спорными, %"] if mode else []
+            shares = (rb or {}).get("shares") or []
+            wr = sheet("Устойчивость", ["Показатель", "Значение", "Рекламодателей", "Доля, %", "95% интервал, от", "95% интервал, до"] + alt_head,
+                       [[metric.get(x["metric"], x["metric"]), x["value"], x["advertisers"], pct(x["share"]), pct(x["low"]), pct(x["high"])] + ([pct(x.get(alt_key))] if mode else []) for x in shares],
+                       [16, 30, 15, 10, 16, 16] + ([15] if mode else []))
+            k = len(shares) + 3
+            notes = []
+            if rb and shares:
+                notes.append(f"Доля рекламодателей ({rb['advertisers']}, по уникальным роликам) и 95% интервал по 1000 случайным выборкам рекламодателей: широкий интервал значит, что вывод держится на нескольких рекламодателях.")
+            if cp and cp.get("queries"):
+                unit = "конкурентов" if cp.get("unit") == "competitors" else "рекламодателей"
+                notes.append(f"Запросов: {cp['queries']}, найдено {unit}: {cp['advertisers']}; только одним запросом: {cp['found_by_one_query']}, двумя: {cp['found_by_two_queries']}.")
+                if cp.get("estimated_total"):
+                    notes.append(f"Оценка Chao2 (нижняя граница числа рекламодателей, которых можно найти такими запросами): ~{cp['estimated_total']}, найдено ~{pct(cp['share_seen'])}%. "
+                                 "Оценка честна для запросов-синонимов одного товара; если запросы про разные услуги, каждый ищет свой рынок и число завышено.")
+                if cp.get("library"):
+                    lb = cp["library"]
+                    notes.append(f"TikTok показывает по {lb['queries']} запросам ~{lb['library_ads']} объявлений, собрано {lb['collected_ads']} ({pct(lb['share'])}%).")
+            for t_ in notes:
+                text(wr.cell(row=k, column=1), t_)
+                k += 1
+            ld = (rb or {}).get("leader")
+            if ld and ld.get("changes"):
+                k += 1
+                text(wr.cell(row=k, column=1), f"Доли по уникальным роликам с самым крупным рекламодателем и без него ({pct(ld['share'])}% роликов выборки). Если доля сильно меняется, она описывает его, а не нишу.")
+                k += 1
+                text(wr.cell(row=k, column=1), "Рекламодатель")
+                text(wr.cell(row=k, column=2), ld["page"])
+                k += 1
+                for j, h in enumerate(["Показатель", "Значение", "С ним, %", "Без него, %"], 1):
+                    c = wr.cell(row=k, column=j, value=h)
+                    c.font, c.fill = head_font, head_fill
+                for ch in ld["changes"]:
+                    k += 1
+                    for j, v in enumerate([metric.get(ch["metric"], ch["metric"]), ch["value"], pct(ch["with"]), pct(ch["without"])], 1):
+                        text(wr.cell(row=k, column=j), v)
+
+        # Effort: unique creatives shown now and the lower bound of reach, not budget
+        ef = r.get("effort") or {}
+        if len(ef.get("top") or []) >= 2:
+            top_ = ef["top"]
+            wfx = sheet("Усилия", ["Рекламодатель", "Роликов в показе", "Объявл. в показе", "Доля роликов, %", "Доля объявлений, %", "Охват, не меньше", "Доля охвата, %", "Дней роликов"],
+                        [[e["page"], e["campaigns_live"], e["ads_live"], pct(e["share"]), pct(e["ads_share"]), e["reach_min"], pct(e["reach_share"]), e["creative_days"]] for e in top_],
+                        [36, 16, 16, 15, 17, 16, 14, 13])
+            text(wfx.cell(row=len(top_) + 3, column=1), (
+                "Уникальные ролики в показе (копии одного ролика это один ролик) и сумма нижних границ охвата всех объявлений рекламодателя в срезе: показов было не меньше. "
+                "Бюджет Библиотека не показывает: это способ сравнить рекламодателей, а не деньги."))
+
+        # What competitors tried and dropped within two weeks
+        sv = r.get("survival") or {}
+        if sv.get("eligible"):
+            srows = []
+            for label, key in (("Формат", "by_format"), ("Дверь", "by_door"), ("Хук", "by_hook")):
+                srows += [[label, g["value"], g["ads"], g["killed"], pct(g["rate"]), g["advertisers"]] for g in sv.get(key, [])]
+            wsv = sheet("Выключили быстро", ["Показатель", "Значение", "Роликов", "Выключено быстро", "Доля, %", "Рекламодателей"], srows, [14, 30, 10, 17, 10, 15])
+            text(wsv.cell(row=len(srows) + 3, column=1), (
+                f"Уникальных роликов, впервые показанных не позже чем за {sv['days']} дней до среза: {sv['eligible']}; из них перестали показывать быстрее чем за {sv['days']} дней: "
+                f"{sv['killed']} ({pct(sv['rate'])}%). Группа из 1-2 рекламодателей это их привычка, а не вывод о нише."))
 
     vis = d.get("visuals")
     if vis and vis.get("items"):
