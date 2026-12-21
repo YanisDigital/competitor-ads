@@ -342,6 +342,70 @@ def main() -> None:
             f"Остановлено {stopped['ads']} объявл. от {stopped['advertisers']} рекламодателей; медиана показа {stopped['median_run_days']} дн.; "
             f"{stopped['short_lived']} остановлено меньше чем за 2 недели (похоже на тест, который не сработал). Долгий показ до остановки не значит, что объявление работало.")).font = f_note
         wsd.freeze_panes = "A2"
+        sv = report.get("survival") or {}
+        if sv.get("eligible"):
+            r0 = len(stopped.get("top", [])) + 5
+            wsd.cell(row=r0, column=1, value=(
+                f"Что пробовали и бросили: из {sv['eligible']} объявлений, запущенных не позже чем за {sv['days']} дней до среза, "
+                f"остановлено быстрее чем за {sv['days']} дней: {sv['killed']} ({round(100 * sv['rate'])}%). Группа из 1-2 рекламодателей это их привычка, а не вывод о нише.")).font = f_note
+            header(wsd, r0 + 1, ["Показатель", "Значение", "Объявл.", "Остановлено быстро", "Доля, %", "Рекламодателей"])
+            k = r0 + 2
+            for label, key in (("Формат", "by_format"), ("Дверь", "by_door"), ("Хук", "by_hook")):
+                for g in sv.get(key, []):
+                    put(wsd, k, [label, g["value"], g["ads"], g["killed"], round(100 * g["rate"]), g["advertisers"]])
+                    k += 1
+
+    # ---- How much of the market the queries saw, how firm the shares are ----
+    cp, rb = report.get("completeness"), report.get("robustness")
+    if (cp and cp.get("queries")) or (rb and rb.get("shares")):
+        wr = wb.create_sheet("Устойчивость")
+        k = 1
+        if cp and cp.get("queries"):
+            unit = "конкурентов" if cp.get("unit") == "competitors" else "рекламодателей"
+            lines = [f"Запросов: {cp['queries']}, найдено {unit}: {cp['advertisers']}; только одним запросом: {cp['found_by_one_query']}, двумя: {cp['found_by_two_queries']}."]
+            if cp.get("estimated_total"):
+                lines.append(f"Оценка Chao2 (нижняя граница числа рекламодателей, которых можно найти такими запросами): ~{cp['estimated_total']}, найдено ~{round(100 * cp['share_seen'])}%. "
+                             "Оценка честна для запросов-синонимов одного товара; если запросы про разные услуги, каждый ищет свой рынок и число завышено.")
+            if cp.get("library"):
+                lb = cp["library"]
+                lines.append(f"Meta показывает по {lb['queries']} запросам ~{lb['library_ads']} объявлений, собрано {lb['collected_ads']} ({round(100 * lb['share'])}%).")
+            for t in lines:
+                wr.cell(row=k, column=1, value=t).font = f_note
+                k += 1
+            k += 1
+        if rb and rb.get("shares"):
+            metric = {"door": "Дверь", "format": "Формат", "hook": "Хук"}
+            disp = bool(rb.get("disputed_advertisers"))
+            header(wr, k, ["Показатель", "Значение", "Рекламодателей", "Доля, %", "95% интервал, от", "95% интервал, до"] + (["Со спорными, %"] if disp else []), [16, 30, 15, 10, 16, 16] + ([15] if disp else []))
+            for s in rb["shares"]:
+                k += 1
+                put(wr, k, [metric.get(s["metric"], s["metric"]), s["value"], s["advertisers"], round(100 * s["share"]), round(100 * s["low"]), round(100 * s["high"])] + ([round(100 * s["with_disputed"])] if disp else []))
+            k += 2
+            wr.cell(row=k, column=1, value=(
+                f"Доля рекламодателей ({rb['advertisers']}) и 95% интервал по 1000 случайным выборкам рекламодателей: широкий интервал значит, что вывод держится на нескольких рекламодателях.")).font = f_note
+            ld = rb.get("leader")
+            if ld and ld.get("changes"):
+                k += 2
+                wr.cell(row=k, column=1, value=f"Доли по объявлениям с самым крупным рекламодателем и без него ({round(100 * ld['share'])}% объявлений выборки). Если доля сильно меняется, она описывает его, а не нишу.").font = f_note
+                k += 1
+                put(wr, k, ["Рекламодатель", ld["page"]])
+                k += 1
+                header(wr, k, ["Показатель", "Значение", "С ним, %", "Без него, %"])
+                for c in ld["changes"]:
+                    k += 1
+                    put(wr, k, [metric.get(c["metric"], c["metric"]), c["value"], round(100 * c["with"]), round(100 * c["without"])])
+
+    # ---- Effort: live campaigns times placements, not budget ----
+    ef = report.get("effort") or {}
+    if len(ef.get("top") or []) >= 2:
+        wfx = wb.create_sheet("Усилия")
+        header(wfx, 1, ["Страница", "Кампаний", "Объявл.", "Площадки", "Индекс", "Доля индекса, %", "Доля объявлений, %", "Дней кампаний"], [36, 11, 10, 40, 10, 15, 17, 14])
+        for i, e in enumerate(ef["top"], 2):
+            put(wfx, i, [e["page"], e["campaigns_live"], e["ads_live"], ", ".join(p.replace("_", " ").title() for p in e["placements"]), e["score"], round(100 * e["share"]), round(100 * e["ads_share"]), e["campaign_days"]])
+        wfx.cell(row=len(ef["top"]) + 3, column=1, value=(
+            "Индекс: работающие кампании (копии одного объявления это одна кампания), умноженные на площадки, где каждая идёт. "
+            "Бюджет Библиотека вне ЕС не показывает: это способ сравнить рекламодателей, а не деньги.")).font = f_note
+        wfx.freeze_panes = "A2"
 
     # ---- Longrun ----
     wl = wb.create_sheet("Долгожители")
@@ -518,10 +582,12 @@ def main() -> None:
     if query_stats:
         curated = any(q.get("relevant_advertisers") is not None for q in query_stats)
         wq = wb.create_sheet("Запросы")
-        qcols = ["Запрос", "Объявлений", "Рекламодателей"] + (["Из них конкуренты (после ручной проверки)"] if curated else []) + ["Лимит Meta"]
-        header(wq, 1, qcols, [36, 12, 15] + ([20] if curated else []) + [14])
+        has_lib = any(q.get("library_count") for q in query_stats)  # the Library's own "~N results" (newer snapshots only)
+        qcols = ["Запрос", "Объявлений", "Рекламодателей"] + (["Из них конкуренты (после ручной проверки)"] if curated else []) + (["Meta показывает", "Собрано, %"] if has_lib else []) + ["Лимит Meta"]
+        header(wq, 1, qcols, [36, 12, 15] + ([20] if curated else []) + ([16, 12] if has_lib else []) + [14])
         for i, q in enumerate(query_stats, 2):
-            put(wq, i, [q["query"], q["ads"], q["advertisers"]] + ([q["relevant_advertisers"]] if curated else []) + ["да" if q.get("rate_limited") else ""])
+            lib = [q.get("library_count"), round(100 * q["coverage"]) if q.get("coverage") is not None else None] if has_lib else []
+            put(wq, i, [q["query"], q["ads"], q["advertisers"]] + ([q["relevant_advertisers"]] if curated else []) + lib + ["да" if q.get("rate_limited") else ""])
         wq.cell(row=len(query_stats) + 3, column=1, value=(
             "Лимит Meta: подгрузка следующих страниц отклонена, по запросу только первая партия (~30 объявлений). "
             "Запросы с нулём рекламодателей или без конкурентов стоит заменить.")).font = f_note

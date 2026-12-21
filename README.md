@@ -51,6 +51,12 @@ enabled, same account, Chrome restarted).
 - **Which offers and hooks repeat**: discounts, free shipping, bonus,
   personalization, guarantee, urgency and more, with niche-specific hooks from
   presets. Prices and typical discounts (UAH or USD).
+- **How firm the picture is**: how much of the market the queries saw (the
+  Library's own result count per query and a Chao2 estimate of how many
+  advertisers such queries can find), 95% intervals for the shares, which
+  conclusions rest on one big advertiser or on the disputed ones, an effort
+  index (live campaigns × placements, not budget) and, with stopped ads in
+  the snapshot, what competitors tried and dropped within two weeks.
 - **Long-running ads**, ranked by number of creative variants (many variants
   of one ad usually means active testing), with links to the creatives.
 - **Page networks**: the same ad copy on several pages, and several pages

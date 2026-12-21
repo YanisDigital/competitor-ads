@@ -14,7 +14,7 @@
 //   node report.js out/ecom-dropship-us/2026-09-30 [preset-id]
 const fs = require('fs');
 const path = require('path');
-const { CTA_LABELS, geoCheck, parseCsv, buildReport, classifyDoor, applyCuration, queryStats, snapshotWarnings, nextSteps, currencyForCountry, euSummary, creativesSummary, isEuCountry, queryMatch, profileFunnel } = require('./collector.js');
+const { CTA_LABELS, geoCheck, parseCsv, buildReport, classifyDoor, applyCuration, queryStats, snapshotWarnings, nextSteps, currencyForCountry, euSummary, creativesSummary, isEuCountry, queryMatch, profileFunnel, completeness, robustness } = require('./collector.js');
 
 const readJson = f => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null);
 
@@ -117,7 +117,7 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
   // after curation the advertisers are chosen by meaning, and a competitor's ad often lacks the words of the query (a city, a synonym): the column is shown only when the check is enforced
   const queryEnforced = opts.queryMatch === true || !!(preset && preset.products && preset.products.query_match === true);
   const query_match = (!curation || queryEnforced) && rows.some(r => (r.kws || []).length) ? Object.fromEntries(rows.map(r => [r.id, queryMatch(r, null, opts.queryIgnore)])) : null;
-  const stats = queryStats(allRows, rows, { queries: meta.queries, rateLimited: meta.rate_limited_queries, curated: !!curation });
+  const stats = queryStats(allRows, rows, { queries: meta.queries, rateLimited: meta.rate_limited_queries, curated: !!curation, libraryCounts: meta.library_counts });
   const curationMeta = curation ? { curation: { excluded_ads: cur.excluded_ads, excluded_pages: cur.excluded_pages, kept_pages: new Set(rows.map(r => r.page)).size, types: cur.types, not_found: cur.not_found, disputed: cur.disputed, criterion: cur.criterion, confirmed: cur.confirmed, context: cur.context, notes: curation.notes || '' } } : {};
   const euData = readJson(path.join(dir, 'eu.json')); // EU reach and audience, collected by eu_details.py
   const eu = euData ? euSummary(euData, rows) : null;
@@ -129,7 +129,12 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
   // The bios of the Instagram profiles the ads lead to (profiles.json, written by profiles.js): where the funnel goes next.
   const funnel = profileFunnel(rows, readJson(path.join(dir, 'profiles.json')));
   if (funnel) report.profile_funnel = funnel; // no profile doors: the report stays as before
-  const warnings = snapshotWarnings({ advertisers: report.advertisers, queryStats: stats, ts, preset, stoppedAds: report.stopped.ads,
+  // How much of the market the queries saw, and how firm the shares are (with the disputed advertisers counted, too).
+  report.completeness = completeness(rows, { queries: meta.queries, stats, curated: !!curation, pagesOf: !!meta.pages_of });
+  const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const disputedPages = new Set((cur.disputed || []).map(d => d.page));
+  report.robustness = robustness(rows, { ...opts, altRows: disputedPages.size ? rows.concat(allRows.filter(r => disputedPages.has(norm(r.page)))) : null });
+  const warnings = snapshotWarnings({ advertisers: report.advertisers, queryStats: stats, ts, preset, stoppedAds: report.stopped.ads, completeness: report.completeness, robustness: report.robustness,
     curated: !!curation, geo, currencyUnknown: currencyUnknown ? meta.country : '', dominant: report.dominant, curation: curation ? { criterion: cur.criterion, confirmed: cur.confirmed, types_kept: cur.types_kept } : null, activeAds: report.status_counts.active, queryCheck: report.query_check,
     blocked: meta.blocked || '', queriesDone: (meta.queries || []).length, queriesPlanned: meta.queries_planned })
     .concat(visuals ? visuals.warnings : []);
@@ -145,7 +150,8 @@ function loadSnapshot(dir, presetOverride, opts0 = {}) {
     rate_limited: (meta.rate_limited_queries || []).length, queries: (meta.queries || []).length,
     blocked: !!meta.blocked, queries_remaining: (meta.queries_remaining || []).length,
     ig_profiles: report.profile_funnel ? report.profile_funnel.profiles : 0, ig_unchecked: report.profile_funnel ? report.profile_funnel.unchecked : 0,
-    empty_market: !!curation && report.advertisers <= 2
+    empty_market: !!curation && report.advertisers <= 2,
+    share_seen: report.completeness ? report.completeness.share_seen : null
   });
   return { report, doors, query_match, rows, geo: geo && { terms: geo.terms, only: !!geo.only, pages: geo.pages }, query_stats: stats, warnings, eu, visuals, next_steps,
     meta: { ...meta, cta_labels: Object.fromEntries(Object.entries(CTA_LABELS).map(([k, v]) => [k, v[0]])), ts, preset_title: preset && preset.title, niche_file: niche.niche_file, niche: preset, ...curationMeta } };

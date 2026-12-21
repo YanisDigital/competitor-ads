@@ -92,6 +92,10 @@ Every next query, in one batched tool call (see "Why batched" below):
   separately).
 - `captured: 0` with an empty `library_says` means nothing matched —
   move on to the next query.
+- Keep `library_says` of every query: when you write `run.json` for the
+  snapshot, put them in `"library_counts": {"<query>": "~1,200 results"}`.
+  The report then shows how much of the Library's own count each query
+  holds (columns "Meta показывает" / "Собрано" and the completeness block).
 
 ## 4. Clean up and pull aggregates
 

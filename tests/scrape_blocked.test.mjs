@@ -67,5 +67,6 @@ test('a normal run is unchanged: all queries, exit code 0, no blocked fields', {
   const run = JSON.parse(readFileSync(path.join(out, 'run.json'), 'utf8'));
   assert.deepEqual(run.queries, ['q1', 'q2', 'q3', 'q4']);
   assert.ok(!('blocked' in run) && !('queries_remaining' in run));
+  assert.deepEqual(run.library_counts, { q1: 5, q2: 5, q3: 5, q4: 5 }, 'the Library count of each query is kept for the completeness block');
   assert.ok(!loadSnapshot(out).warnings.some(w => w.code === 'collection_stopped'));
 });

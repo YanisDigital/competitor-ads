@@ -3,6 +3,30 @@
 Entries without a prefix belong to `meta-ads-niche-report`; the TikTok plugin is
 versioned on its own (`tiktok-ads-niche-report`, its tags are prefixed).
 
+## [0.18.0] - 2026-12-21
+
+A more objective picture of the niche: how much of the market the queries saw, how firm the shares are, effort instead
+of the number of ads, and what competitors tried and dropped. All from the data already collected; no new requests.
+
+### Added
+- `run.json` keeps the Library's own result count per query (`library_counts`, written by `scrape.py`; in browser mode
+  from `collect()`). `query_stats` gets `library_count` and `coverage`; the queries table in HTML and Excel shows
+  "Meta показывает" and "Собрано".
+- `report.completeness`: advertisers found by one query and by two, the Chao2 lower bound of how many advertisers such
+  queries can find, sample coverage, the new advertisers per query in run order, and the share of the Library count
+  collected. Warnings `not_saturated` (under 70% found) and `library_coverage`; next step `more_queries`. The estimate
+  is honest for synonym queries of one product; for queries about different services it is too high (said in the text).
+- `report.robustness`: per door, format and hook, the share of advertisers and its 95% interval (seeded bootstrap over
+  advertisers, the same numbers on every rebuild); the ad-weighted shares without the biggest advertiser
+  (`leader.changes`, warning `leader_changes`); the shares if the disputed advertisers counted as competitors
+  (`with_disputed`, warning `disputed_changes`). HTML section "Насколько устойчивы цифры", Excel sheet "Устойчивость".
+- `report.effort`: live campaigns times placements per advertiser (copies of one ad are one campaign), its share next
+  to the share of ads, and campaign days. Not budget. HTML table, Excel sheet "Усилия".
+- `report.survival` (snapshots with 10+ stopped ads, `--status all`): of the ads that started at least 14 days before
+  the snapshot, the share stopped within 14 days, per format, door and hook, with the number of advertisers behind each.
+- `hook_advertisers`, `ctas_by_advertiser`, `platforms_by_advertiser`; hooks by advertiser in the HTML structure note.
+- Ukrainian translations of all the new text (`--lang uk`).
+
 ## [tiktok-ads-niche-report 0.1.10] - 2026-12-14
 
 Same fixes as `meta-ads-niche-report` 0.17.9 (audit 2026-12-13).

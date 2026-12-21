@@ -175,6 +175,16 @@
     return m ? m[0].trim() : '0 results';
   }
 
+  // The number in that text ("~1,200 results" -> 1200, "1,2 тис. результатів" -> 1200, "~73 результати" -> 73), or null.
+  // run.json keeps the raw text per query (library_counts), so a better parser later reads old snapshots too.
+  function libraryCount(text) {
+    if (typeof text === 'number') return Number.isFinite(text) && text >= 0 ? Math.round(text) : null;
+    const m = String(text || '').slice(0, 100).match(/(\d[\d.,\s]{0,15})(k|тис\.?|тыс\.?)?\s{0,3}(?:results?|результат)/i);
+    if (!m) return null;
+    const n = m[2] ? Math.round(parseFloat(m[1].replace(/\s/g, '').replace(',', '.')) * 1000) : parseInt(m[1].replace(/\D/g, ''), 10);
+    return Number.isFinite(n) ? n : null;
+  }
+
   // Builds search queries from a niche preset (presets/*.json) and a city
   // written per language, e.g. cities = { uk: 'Одеса', ru: 'Одесса' }.
   // Services alternate across languages so a small `max` still covers every
@@ -569,18 +579,142 @@
   // Per query: how many ads and advertisers it brought, how many advertisers
   // survived curation (null when there was none) and whether Meta refused
   // "load more" for it. Shows which queries find competitors and which only
-  // bring noise. opts: { queries (run order), rateLimited, curated }.
+  // bring noise. opts: { queries (run order), rateLimited, curated, libraryCounts }.
+  // libraryCounts (run.json library_counts, the Library's own "~N results" per query): library_count and the share of it
+  // we hold (coverage); both null when the snapshot has no count (older snapshots, browser mode without it).
   function queryStats(allRows, keptRows, opts = {}) {
     const queries = [...new Set([...(opts.queries || []), ...allRows.flatMap(r => r.kws || [])])];
     const limited = new Set(opts.rateLimited || []);
+    const counts = opts.libraryCounts && typeof opts.libraryCounts === 'object' ? opts.libraryCounts : {};
     const pagesOf = (rows, q) => new Set(rows.filter(r => (r.kws || []).includes(q)).map(r => r.page));
-    return queries.map(q => ({
-      query: q,
-      ads: allRows.filter(r => (r.kws || []).includes(q)).length,
-      advertisers: pagesOf(allRows, q).size,
-      relevant_advertisers: opts.curated ? pagesOf(keptRows, q).size : null,
-      rate_limited: limited.has(q)
-    }));
+    return queries.map(q => {
+      const ads = allRows.filter(r => (r.kws || []).includes(q)).length;
+      const lib = Object.hasOwn(counts, q) ? libraryCount(counts[q]) : null;
+      return {
+        query: q,
+        ads,
+        advertisers: pagesOf(allRows, q).size,
+        relevant_advertisers: opts.curated ? pagesOf(keptRows, q).size : null,
+        rate_limited: limited.has(q),
+        library_count: lib,
+        coverage: lib ? Math.min(1, Math.round(100 * ads / lib) / 100) : null
+      };
+    });
+  }
+
+  // ---- How much of the market a snapshot sees ----
+  // Each query is a sample of the advertisers the Library can show for such words. An advertiser that only one query
+  // found says more are still unseen; one found by two says the queries overlap. Chao2 (Chao 1987, incidence data) turns
+  // that into a lower bound of how many advertisers such queries can find, and sample coverage (Chao & Jost 2012) into
+  // the chance that the next query brings no new advertiser. Queries are not random samples: a rough lower bound.
+  // rows: the advertisers the report is about (after curation); opts: { queries (run order), stats (queryStats), curated, pagesOf }.
+  function completeness(rows, opts = {}) {
+    if (opts.pagesOf) return null; // "page: X" queries each find one advertiser by design
+    const order = [...new Set([...(opts.queries || []), ...rows.flatMap(r => r.kws || [])])];
+    const inc = new Map();
+    for (const r of rows) for (const q of r.kws || []) { const s = inc.get(r.page) || new Set(); s.add(q); inc.set(r.page, s); }
+    const seen = new Set();
+    const curve = order.map(q => {
+      let fresh = 0;
+      for (const [p, s] of inc) if (s.has(q) && !seen.has(p)) { seen.add(p); fresh++; }
+      return { query: q, new_advertisers: fresh, total: seen.size };
+    });
+    const m = order.length, S = inc.size;
+    const sizes = [...inc.values()].map(s => s.size);
+    const Q1 = sizes.filter(x => x === 1).length, Q2 = sizes.filter(x => x === 2).length, U = sizes.reduce((a, b) => a + b, 0);
+    const r2 = x => Math.round(100 * x) / 100;
+    let estimate = null, coverage = null;
+    if (m >= 3 && S >= 5) {
+      const k = (m - 1) / m;
+      estimate = Math.round(S + (Q2 > 0 ? k * Q1 * Q1 / (2 * Q2) : k * Q1 * (Q1 - 1) / 2));
+      const d = (m - 1) * Q1 + 2 * Q2;
+      coverage = U && d ? 1 - (Q1 / U) * ((m - 1) * Q1 / d) : 1;
+    }
+    const lib = (opts.stats || []).filter(q => q.library_count);
+    const libAds = lib.reduce((a, q) => a + q.library_count, 0), gotAds = lib.reduce((a, q) => a + Math.min(q.ads, q.library_count), 0);
+    return {
+      unit: opts.curated ? 'competitors' : 'advertisers',
+      queries: m,
+      advertisers: S,
+      found_by_one_query: Q1,
+      found_by_two_queries: Q2,
+      estimated_total: estimate,
+      share_seen: estimate ? r2(Math.min(1, S / estimate)) : null,
+      sample_coverage: coverage === null ? null : r2(coverage),
+      last3_new: curve.slice(-3).reduce((a, c) => a + c.new_advertisers, 0),
+      curve,
+      library: lib.length ? { queries: lib.length, library_ads: libAds, collected_ads: gotAds, share: libAds ? r2(gotAds / libAds) : null } : null
+    };
+  }
+
+  // ---- How firm the shares are ----
+  // A share of 12 advertisers moves a lot when one of them is swapped. Per advertiser: which doors, formats and hooks it
+  // uses; the share of advertisers with each and its 95% interval from resampling advertisers (bootstrap, seeded, so every
+  // rebuild gives the same numbers). leader: the ad-weighted shares without the biggest advertiser, kept only when the
+  // leading value changes or a share moves by 15 points or more. with_disputed: the same advertiser shares if the disputed
+  // advertisers counted as competitors (opts.altRows), so the reader sees whether that decision changes a conclusion.
+  function seededRandom(seed) {
+    let s = seed >>> 0;
+    return () => { s = (s + 0x6D2B79F5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  function robustness(rows, opts = {}) {
+    const hp = hookPatterns(opts);
+    const textOf = r => ((r.title || '') + ' ' + (r.body || '')).toLowerCase().slice(0, MAX_TEXT);
+    const keysOf = r => ['format:' + (r.fmt || '?'), 'door:' + classifyDoor(r), ...Object.keys(hp).filter(k => hp[k].test(textOf(r))).map(k => 'hook:' + k)];
+    const traitsOf = rs => { const t = new Map(); for (const r of rs) { const s = t.get(r.page) || new Set(); keysOf(r).forEach(k => s.add(k)); t.set(r.page, s); } return t; };
+    const traits = traitsOf(rows);
+    const pages = [...traits.keys()];
+    const n = pages.length;
+    if (n < 3) return null;
+    const r2 = x => Math.round(100 * x) / 100;
+    const all = {};
+    for (const s of traits.values()) for (const k of s) all[k] = (all[k] || 0) + 1;
+    const pick = (prefix, k) => Object.entries(all).filter(([key]) => key.startsWith(prefix)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, k).map(([key]) => key);
+    const keys = [...pick('door:', 3), ...pick('format:', 3), ...pick('hook:', 6)];
+    const rnd = seededRandom(opts.seed || 20261219);
+    const B = opts.draws || 1000;
+    const draws = Object.fromEntries(keys.map(k => [k, []]));
+    const has = pages.map(p => traits.get(p));
+    for (let b = 0; b < B; b++) {
+      const hits = Object.fromEntries(keys.map(k => [k, 0]));
+      for (let i = 0; i < n; i++) { const s = has[Math.floor(rnd() * n)]; for (const k of keys) if (s.has(k)) hits[k]++; }
+      for (const k of keys) draws[k].push(hits[k] / n);
+    }
+    const q = (a, p) => a[Math.min(a.length - 1, Math.max(0, Math.round(p * (a.length - 1))))];
+    const alt = Array.isArray(opts.altRows) ? traitsOf(opts.altRows) : null;
+    const altShare = k => { let c = 0; for (const s of alt.values()) if (s.has(k)) c++; return alt.size ? c / alt.size : 0; };
+    const split = k => { const i = k.indexOf(':'); return [k.slice(0, i), k.slice(i + 1)]; };
+    const shares = keys.map(k => {
+      const s = draws[k].sort((a, b) => a - b);
+      const [metric, value] = split(k);
+      const row = { metric, value, advertisers: all[k], share: r2(all[k] / n), low: r2(q(s, 0.025)), high: r2(q(s, 0.975)) };
+      if (alt) row.with_disputed = r2(altShare(k));
+      return row;
+    });
+    // ad-weighted shares with and without the advertiser with the most ads
+    const byPage = {};
+    rows.forEach(r => { byPage[r.page] = (byPage[r.page] || 0) + 1; });
+    const [topPage, topAds] = Object.entries(byPage).sort((a, b) => b[1] - a[1])[0];
+    let leader = null;
+    if (rows.length && topAds / rows.length >= 0.1 && n >= 3) {
+      const rest = rows.filter(r => r.page !== topPage);
+      const adShares = rs => { const c = {}; rs.forEach(r => keysOf(r).forEach(k => { c[k] = (c[k] || 0) + 1; })); return Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v / rs.length])); };
+      const withAll = adShares(rows), without = adShares(rest);
+      const lead = (o, prefix) => Object.entries(o).filter(([k]) => k.startsWith(prefix)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+      const changes = [];
+      for (const prefix of ['format:', 'door:']) {
+        const a = lead(withAll, prefix), b = lead(without, prefix);
+        if (a && b && a[0] !== b[0]) changes.push({ metric: split(a[0])[0], value: split(a[0])[1], with: r2(a[1]), without: r2(without[a[0]] || 0), new_leader: split(b[0])[1] });
+      }
+      for (const k of Object.keys(withAll)) {
+        const d = (without[k] || 0) - withAll[k];
+        if (Math.abs(d) >= 0.15 && !changes.some(c => c.metric + ':' + c.value === k)) changes.push({ metric: split(k)[0], value: split(k)[1], with: r2(withAll[k]), without: r2(without[k] || 0) });
+      }
+      changes.sort((x, y) => Math.abs(y.without - y.with) - Math.abs(x.without - x.with));
+      leader = { page: topPage, ads: topAds, share: r2(topAds / rows.length), changes: changes.slice(0, 6) };
+    }
+    const disputedShifts = alt ? shares.filter(s => Math.abs(s.with_disputed - s.share) >= 0.1) : [];
+    return { advertisers: n, draws: B, shares, leader, disputed_advertisers: alt ? alt.size - n : 0, disputed_shifts: disputedShifts };
   }
 
   // ---- Geography by text ----
@@ -628,6 +762,19 @@
     }
     const dom = info.dominant;
     if (dom && dom.ads >= 5 && dom.share >= 0.3 && info.advertisers >= 2) add('dominant_advertiser', 'warn', 'Рекламодатель «' + dom.page + '» даёт ' + Math.round(dom.share * 100) + '% объявлений выборки (' + dom.ads + ' объявлений в ' + dom.campaigns + ' кампаниях): доли форматов, дверей, возраста и свежих запусков по объявлениям отражают в основном его. Смотри доли по рекламодателям (formats_by_advertiser, doors_by_advertiser) и кампании (campaigns), а не число объявлений.');
+    const pctOf = x => Math.round(100 * x) + '%';
+    const rb = info.robustness;
+    if (rb && rb.leader && rb.leader.changes.length) {
+      const name = { format: 'формат', door: 'дверь', hook: 'хук' };
+      add('leader_changes', 'warn', 'Без рекламодателя «' + rb.leader.page + '» (' + pctOf(rb.leader.share) + ' объявлений) доли по объявлениям меняются: ' + rb.leader.changes.map(c => (name[c.metric] || c.metric) + ' «' + c.value + '» ' + pctOf(c.with) + ' → ' + pctOf(c.without) + (c.new_leader ? ' (первым становится «' + c.new_leader + '»)' : '')).join('; ') + '. Эти доли описывают его, а не нишу: в выводах опирайся на доли по рекламодателям (блок «Насколько устойчивы цифры»).');
+    }
+    if (rb && rb.disputed_shifts && rb.disputed_shifts.length) {
+      const name = { format: 'формат', door: 'дверь', hook: 'хук' };
+      add('disputed_changes', 'warn', 'Если спорных рекламодателей (' + rb.disputed_advertisers + ') считать конкурентами, доли рекламодателей меняются: ' + rb.disputed_shifts.map(s => (name[s.metric] || s.metric) + ' «' + s.value + '» ' + pctOf(s.share) + ' → ' + pctOf(s.with_disputed)).join('; ') + '. Решение по спорным влияет на выводы: обсуди их с пользователем до гипотез.');
+    }
+    const cp = info.completeness;
+    if (cp && cp.share_seen !== null && cp.share_seen < 0.7) add('not_saturated', 'warn', 'Запросы, скорее всего, нашли не весь рынок: найдено ' + cp.advertisers + (cp.unit === 'competitors' ? ' конкурентов' : ' рекламодателей') + ', ' + cp.found_by_one_query + ' из них нашёл только один запрос. По оценке Chao2 таких рекламодателей не меньше ~' + cp.estimated_total + ' (найдено ~' + pctOf(cp.share_seen) + '). Добавь запросы-синонимы товара и соседние формулировки. Оценка грубая: запросы не случайная выборка. Она честна для запросов-синонимов одного товара или услуги; если запросы про разные услуги или товары, каждый ищет свой рынок, и число завышено, но вывод «рынок виден не весь» остаётся.');
+    if (cp && cp.library && cp.library.library_ads >= 100 && cp.library.share < 0.3) add('library_coverage', 'info', 'Meta показывает по запросам около ' + cp.library.library_ads + ' объявлений, собрано ' + cp.library.collected_ads + ' (' + pctOf(cp.library.share) + '): это верх выдачи по каждому запросу, а не весь рынок. Число Meta считает варианты одного объявления отдельно, поэтому настоящая доля выше, но порядок такой.');
     const g = info.geo;
     if (g) {
       const chains = g.pages.filter(p => p.kind === 'chain');
@@ -678,6 +825,7 @@
     if (s.curated && typeof s.advertisers === 'number' && s.advertisers < SMALL_SAMPLE) {
       add('few_competitors', 'Конкурентов меньше ' + SMALL_SAMPLE + ': расширить, а не углублять', 'После чистки ' + s.advertisers + ' конкурентов: хуки и форматы на такой выборке это гипотезы. Полезнее всего собрать все объявления найденных конкурентов и добавить запросы-синонимы товара.', (s.pages_of ? '' : 'python scrape.py --pages-of <срез> --out <новая папка> (только по просьбе пользователя); ') + 'добавить запросы по названию товара и его синонимам (не по поводу и не по адресату), затем снова чистка и suggest_queries.js.', { urgent: true, needs: s.pages_of ? '' : 'только по просьбе пользователя: новые запросы к Meta' });
     }
+    if (typeof s.share_seen === 'number' && s.share_seen < 0.7) add('more_queries', 'Добавить запросы: рынок не исчерпан', 'По оценке Chao2 запросы нашли около ' + Math.round(100 * s.share_seen) + '% рекламодателей, которых можно найти такими словами: многих находит только один запрос. Выводы о нише опираются на неполный список.', 'Добавить 3-5 запросов: синонимы товара, другие языки, разговорные названия (слова из текстов найденных конкурентов), затем снова чистка; новые запросы к Meta только по просьбе пользователя.', { needs: 'только по просьбе пользователя: новые запросы к Meta' });
     const curateFirst = !s.curated ? 'сначала отобрать конкурентов (curation.json)' : unconfirmed ? 'сначала подтверждение списка конкурентов пользователем' : '';
     if (!s.curated) add('curate', 'Отобрать конкурентов (curation.json)', 'Поиск идёт по тексту объявлений, поэтому в срезе есть не конкуренты. Без чистки креативы, гипотезы и сбор всех объявлений конкурентов уходят на чужих.', 'Прочитать топ рекламодателей по смыслу, спорных обсудить, решение записать в curation.json рядом с ads.csv.');
     if (!s.preset && !s.niche) add('niche_hooks', 'Хуки ниши в niche.json', 'Для ниши нет пресета: в отчёте посчитаны только базовые хуки (цена, скидка, запись, адрес и т.п.), приёмы этой ниши в них не видны.', 'Записать niche.json рядом с ads.csv (extra_hooks, noise, currency) и пересобрать отчёт: хуки ниши получат силу сигнала по рекламодателям.');
@@ -1606,11 +1754,35 @@
     for (const r of rows) {
       const tk = text(r).replace(/[^a-zа-яіїєґ0-9]/g, '').slice(0, 70);
       const key = r.page + '\u0001' + (r.catalog ? 'catalog' : (tk.length >= 10 || mediaOf(r)) ? tk + '|' + mediaOf(r) : 'id:' + r.id);
-      const c = campaignMap.get(key) || { page: r.page, ads: 0, catalog: !!r.catalog, text: snip(r), id: r.id, oldest_days: 0, ids: [] };
+      const c = campaignMap.get(key) || { page: r.page, ads: 0, catalog: !!r.catalog, text: snip(r), id: r.id, oldest_days: 0, ids: [], live: 0, placements: new Set() };
       c.ads++; c.ids.push(r.id);
-      if (!isStoppedAd(r)) c.oldest_days = Math.max(c.oldest_days, age(r));
+      if (!isStoppedAd(r)) {
+        c.oldest_days = Math.max(c.oldest_days, age(r));
+        c.live++;
+        (r.platforms || '').split('|').filter(Boolean).forEach(p => c.placements.add(p));
+      }
       campaignMap.set(key, c);
     }
+    // Effort, not budget (outside the EU the Library shows no spend): per advertiser, its live campaigns times the
+    // placements each runs on (Facebook, Instagram, Messenger, Audience Network), today. Copies of one ad are one campaign,
+    // so an advertiser with 40 copies of one ad no longer looks forty times bigger. campaign_days: how long those campaigns
+    // have run in sum (persistence). A proxy to rank advertisers, not money.
+    const effortBy = {};
+    for (const c of campaignMap.values()) {
+      if (!c.live) continue;
+      const e = effortBy[c.page] || (effortBy[c.page] = { page: c.page, campaigns_live: 0, ads_live: 0, placements: new Set(), score: 0, campaign_days: 0 });
+      e.campaigns_live++; e.ads_live += c.live;
+      c.placements.forEach(p => e.placements.add(p));
+      e.score += Math.max(1, c.placements.size);
+      e.campaign_days += Math.max(1, c.oldest_days);
+    }
+    const effortTotal = Object.values(effortBy).reduce((a, e) => a + e.score, 0);
+    const effort = {
+      total: effortTotal,
+      live_ads: liveRows.length,
+      top: Object.values(effortBy).sort((a, b) => b.score - a.score || b.campaign_days - a.campaign_days || a.page.localeCompare(b.page)).slice(0, 15)
+        .map(e => ({ page: e.page, campaigns_live: e.campaigns_live, ads_live: e.ads_live, placements: [...e.placements].sort(), score: e.score, share: share(e.score, effortTotal), ads_share: share(e.ads_live, liveRows.length), campaign_days: e.campaign_days }))
+    };
     const campaignOf = new Map();
     for (const [k, c] of campaignMap) c.ids.forEach(id => campaignOf.set(id, k));
     const campaigns = {
@@ -1623,6 +1795,27 @@
     fresh.campaigns = new Set(freshRows.map(r => campaignOf.get(r.id))).size;
     const topPage = pageList[0];
     const dominant = topPage && rows.length ? { page: topPage.page, ads: topPage.ads, share: topPage.ads / rows.length, campaigns: [...campaignMap.values()].filter(c => c.page === topPage.page).length } : null;
+    // What competitors tried and dropped (only when the run asked for stopped ads, --status all or inactive): of the ads
+    // that started at least 14 days before the snapshot, the share stopped within 14 days, per format, door and hook. A
+    // live ad that is only 13 days old has not had the chance to fail yet, so it is left out. Long survivors alone hide
+    // the failed tests; this shows them. advertisers: how many advertisers stand behind a group (1-2 = a habit).
+    const KILL_DAYS = 14;
+    let survival = null;
+    if (stoppedRows.length >= 10) {
+      const eligible = rows.filter(r => Number.isFinite(r.start) && now - r.start >= KILL_DAYS * 86400);
+      const killed = r => isStoppedAd(r) && Number.isFinite(r.end) && runDays(r) < KILL_DAYS;
+      const group = f => {
+        const g = {};
+        for (const r of eligible) for (const k of [].concat(f(r))) { const e = g[k] || (g[k] = { value: k, ads: 0, killed: 0, pages: new Set() }); e.ads++; if (killed(r)) e.killed++; e.pages.add(r.page); }
+        return Object.values(g).filter(e => e.ads >= 5).map(e => ({ value: e.value, ads: e.ads, killed: e.killed, rate: share(e.killed, e.ads), advertisers: e.pages.size }))
+          .sort((a, b) => b.rate - a.rate || b.ads - a.ads || a.value.localeCompare(b.value));
+      };
+      const k = eligible.filter(killed).length;
+      survival = {
+        days: KILL_DAYS, eligible: eligible.length, killed: k, rate: share(k, eligible.length),
+        by_format: group(r => r.fmt || '?'), by_door: group(classifyDoor), by_hook: group(r => Object.keys(hp).filter(h => hp[h].test(text(r))))
+      };
+    }
     return {
       ads: rows.length,
       advertisers: pageList.length,
@@ -1635,6 +1828,11 @@
       formats: cnt(rows.map(r => r.fmt || '?')),
       formats_by_advertiser: distinctPages(rows, r => r.fmt || '?'),
       doors_by_advertiser: distinctPages(rows, classifyDoor),
+      ctas_by_advertiser: distinctPages(rows, r => ctaLabel(r) || '(нет)'),
+      platforms_by_advertiser: (() => { const m = {}; rows.forEach(r => (r.platforms || '').split('|').filter(Boolean).forEach(p => (m[p] = m[p] || new Set()).add(r.page))); return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.size])); })(),
+      hook_advertisers: Object.fromEntries(Object.entries(hp).map(([k, re]) => [k, new Set(rows.filter(r => re.test(text(r))).map(r => r.page)).size])),
+      effort,
+      survival,
       age_buckets: buckets,
       age_buckets_by_advertiser: distinctPages(liveRows, r => { const a = age(r); return a < 7 ? '<7' : a < 30 ? '7-30' : a < 90 ? '30-90' : a < 365 ? '90-365' : '>365'; }),
       campaigns,
@@ -1940,7 +2138,7 @@
   const installResult = installBrowser();
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { igHandleOf, nextStepDoor, profileFunnel, scrubNote, ctaLabel, CTA_LABELS, geoCheck, HOOK_PATTERNS, payerDiffers, pick, domainOf, resultCountOf, buildQueries, firstNonEmptyCard, normalizeAd, classifyDoor, buildReport, toCsv, parseCsv, diffSnapshots, siteFacts, compareAdVsSite, isTrackerLink, earlyProducts, queryMatch, checkClientFit, serviceEconomics, lintHypotheses, checkFacts, metricValue, prioritizeHypotheses, planTests, applyCuration, queryStats, currencyForCountry, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, queryLang, isEuCountry, pickEuAds, parseEuDetails, euSummary, strengthOf, CREATIVE_TAGS, creativeMedia, selectCreatives, lintCreatives, creativesSummary, videoFramePlan, aspectOf };
+    module.exports = { igHandleOf, nextStepDoor, profileFunnel, scrubNote, ctaLabel, CTA_LABELS, geoCheck, HOOK_PATTERNS, payerDiffers, pick, domainOf, resultCountOf, libraryCount, completeness, robustness, buildQueries, firstNonEmptyCard, normalizeAd, classifyDoor, buildReport, toCsv, parseCsv, diffSnapshots, siteFacts, compareAdVsSite, isTrackerLink, earlyProducts, queryMatch, checkClientFit, serviceEconomics, lintHypotheses, checkFacts, metricValue, prioritizeHypotheses, planTests, applyCuration, queryStats, currencyForCountry, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, queryLang, isEuCountry, pickEuAds, parseEuDetails, euSummary, strengthOf, CREATIVE_TAGS, creativeMedia, selectCreatives, lintCreatives, creativesSummary, videoFramePlan, aspectOf };
   }
 
   return installResult;

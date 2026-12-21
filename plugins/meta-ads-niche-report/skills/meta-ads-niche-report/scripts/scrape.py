@@ -505,6 +505,7 @@ async def run(args, keywords: list[str]) -> None:
 
             store = {}  # records so far; every page load starts a fresh window.__mai
             rate_limited = []  # queries where Meta refused "load more" (see collector.js)
+            library_counts = {}  # the Library's own "~N results" per query: how much of it the snapshot holds
             blocked = ""  # a login wall or captcha stops the run; what was collected so far is still saved
             done = []
             for i, kw in enumerate(keywords):
@@ -527,6 +528,8 @@ async def run(args, keywords: list[str]) -> None:
                     f"total_unique={summary['total_unique']}"
                     + ("  [rate-limited: first batch only]" if summary.get("rate_limited") else "")
                 )
+                if summary.get("library_says"):
+                    library_counts[kw] = summary["library_says"]
                 if summary.get("rate_limited"):
                     rate_limited.append(kw)
                 done.append(kw)
@@ -568,7 +571,7 @@ async def run(args, keywords: list[str]) -> None:
     csv_path.write_text(csv_text, encoding="utf-8")
     (out_dir / "run.json").write_text(
         json.dumps({"date": datetime.now(timezone.utc).isoformat(), "country": country, "queries": done, **({"cities": [c for c in (args.city_uk, args.city_ru) if c]} if (args.city_uk or args.city_ru) else {}),
-                    "preset": args.preset, "rate_limited_queries": rate_limited,
+                    "preset": args.preset, "rate_limited_queries": rate_limited, **({"library_counts": library_counts} if library_counts else {}),
                     "search_type": "exact_phrase" if args.exact else "any_words", "headed": bool(args.headed), "status": args.status,
                     **({"language": args.language} if args.language else {}), **({"media": args.media} if args.media != "all" else {}),
                     **({"sort": args.sort} if args.sort != "impressions" else {}),

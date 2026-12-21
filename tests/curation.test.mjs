@@ -78,7 +78,10 @@ function snapshot(files) {
 test('loadSnapshot without curation.json: same report as before, no curation block', () => {
   const dir = snapshot();
   const snap = loadSnapshot(dir);
-  assert.deepEqual(snap.report, buildReport(snap.rows, { longDays: 90, now: NOW }));
+  const { completeness, robustness, ...rest } = snap.report; // snapshot-level blocks report.js adds on top (queries, disputed)
+  assert.deepEqual(rest, buildReport(snap.rows, { longDays: 90, now: NOW }));
+  assert.equal(completeness.queries, 3);
+  assert.equal(robustness.advertisers, 4);
   assert.equal(snap.rows.length, ROWS.length);
   assert.equal(snap.meta.curation, undefined);
   assert.equal(snap.query_stats.find(q => q.query === 'craft beer').relevant_advertisers, null);

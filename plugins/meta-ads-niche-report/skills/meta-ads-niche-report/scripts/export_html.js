@@ -37,6 +37,8 @@ const num = n => (n === null || n === undefined ? '-' : esc(n));
 const bars = (title, entries, total) => `<section class="card"><h3>${esc(title)}</h3>${entries.map(([label, n]) =>
   `<div class="bar"><span class="bl">${esc(label)}</span><span class="bt"><i style="width:${Math.min(100, pct(n, total))}%"></i></span><span class="bn">${esc(n)} <small>${pct(n, total)}%</small></span></div>`).join('')}</section>`;
 
+// FACEBOOK, AUDIENCE_NETWORK (as the Library sends them) -> Facebook, Audience Network
+const placeName = s => String(s).toLowerCase().split('_').map(w => (w ? w[0].toUpperCase() + w.slice(1) : w)).join(' ');
 const table = (heads, rows) => `<div class="tw"><table><thead><tr>${heads.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 const chip = (text, kind) => `<span class="chip ${esc(kind || '')}">${esc(text)}</span>`;
 const list = items => `<ul>${(Array.isArray(items) ? items : [items]).filter(x => x !== undefined && x !== '').map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
@@ -164,7 +166,8 @@ function buildHtml(m) {
   const fa = r.formats_by_advertiser || {}, da = r.doors_by_advertiser || {};
   if (r.advertisers && Object.keys(fa).length) {
     const share = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, n]) => esc(k) + ': ' + n + ' из ' + r.advertisers).join('; ');
-    out.push('</div><p class="mut">По рекламодателям (сколько рекламодателей используют): форматы — ' + share(fa) + '; двери — ' + share(da) + '.' + (r.campaigns && r.campaigns.copies > 0 ? ' Объявлений ' + total + ', но кампаний ' + r.campaigns.count + ': остальное копии одной рекламы одного рекламодателя.' : '') + '</p><div>');
+    const ha = Object.fromEntries(Object.entries(r.hook_advertisers || {}).filter(([, n]) => n > 0));
+    out.push('</div><p class="mut">По рекламодателям (сколько рекламодателей используют): форматы — ' + share(fa) + '; двери — ' + share(da) + (Object.keys(ha).length ? '; хуки — ' + share(ha) : '') + '.' + (r.campaigns && r.campaigns.copies > 0 ? ' Объявлений ' + total + ', но кампаний ' + r.campaigns.count + ': остальное копии одной рекламы одного рекламодателя.' : '') + '</p><div>');
   }
   out.push('</div><p class="mut">Хуки считаются регулярными выражениями по тексту объявления. Хук, слова которого входят в ваши же поисковые запросы, круговой.</p>');
 
@@ -175,6 +178,15 @@ function buildHtml(m) {
     link(p.library_url || p.page_url, p.page), ...(hasTypes ? [esc(types[p.page] || '')] : []), ...(hasLikes ? [num(p.page_likes)] : []), esc(p.ads), esc(p.oldest_days), esc(p.doors), domainLinks(p.sites),
     (p.local ? chip('локальный', 'warn') : '') + (p.platform ? chip('платформа', 'warn') : '') + (p.out_of_niche ? p.out_of_niche.map(f => chip('вне ниши: ' + f, 'warn')).join('') : '')
   ])));
+
+  const ef = r.effort;
+  if (ef && ef.top && ef.top.length >= 2) {
+    out.push('<h3>Усилия рекламодателей (не бюджет)</h3><p class="mut">Число объявлений завышает тех, кто запускает копии одной рекламы. Здесь: работающие кампании (копии одного объявления это одна кампания), умноженные на площадки, где каждая идёт (Facebook, Instagram, Messenger, Audience Network, Threads). Бюджет Библиотека вне ЕС не показывает: это способ сравнить рекламодателей, а не деньги. «Дней кампаний»: сколько дней идут эти кампании в сумме.</p>');
+    const p = x => Math.round(100 * x) + '%';
+    out.push(table(['Страница', 'Кампаний', 'Объявл.', 'Площадки', 'Индекс', 'Доля индекса', 'Доля объявлений', 'Дней кампаний'], ef.top.map(e => [
+      esc(e.page), esc(e.campaigns_live), esc(e.ads_live), esc(e.placements.map(placeName).join(', ')), esc(e.score), esc(p(e.share)), esc(p(e.ads_share)), esc(e.campaign_days)
+    ])));
+  }
 
   const pf = r.profile_funnel;
   if (pf && pf.profiles) {
@@ -197,9 +209,36 @@ function buildHtml(m) {
   if ((m.query_stats || []).length) {
     const curated = m.query_stats.some(q => q.relevant_advertisers !== null);
     out.push('<h2>Запросы: что нашли</h2><p class="mut">Какие запросы приводят конкурентов, а какие шум. ' + (curated ? 'Колонка «Из них конкуренты» после ручной проверки.' : 'Ручной проверки (curation.json) пока нет.') + ' «Лимит Meta»: подгрузка следующих страниц отклонена, по запросу только первая партия (~30 объявлений).</p>');
-    out.push(table(['Запрос', 'Объявл.', 'Рекламодателей', ...(curated ? ['Из них конкуренты'] : []), 'Лимит Meta'], m.query_stats.map(q => [
-      esc(q.query), esc(q.ads), esc(q.advertisers), ...(curated ? [esc(q.relevant_advertisers)] : []), q.rate_limited ? chip('лимит', 'warn') : ''
+    const hasLib = m.query_stats.some(q => q.library_count);
+    out.push(table(['Запрос', 'Объявл.', 'Рекламодателей', ...(curated ? ['Из них конкуренты'] : []), ...(hasLib ? ['Meta показывает', 'Собрано'] : []), 'Лимит Meta'], m.query_stats.map(q => [
+      esc(q.query), esc(q.ads), esc(q.advertisers), ...(curated ? [esc(q.relevant_advertisers)] : []),
+      ...(hasLib ? [q.library_count ? esc('~' + q.library_count) : '-', q.coverage === null || q.coverage === undefined ? '-' : esc(Math.round(100 * q.coverage) + '%')] : []), q.rate_limited ? chip('лимит', 'warn') : ''
     ])));
+  }
+
+  // How much of the market the queries saw and how firm the shares are: the reader judges the numbers above by this.
+  const cp = r.completeness, rb = r.robustness;
+  if ((cp && cp.queries) || (rb && rb.shares.length)) {
+    out.push('<h2>Насколько устойчивы цифры</h2>');
+    if (cp && cp.queries) {
+      const unit = cp.unit === 'competitors' ? 'конкурентов' : 'рекламодателей';
+      out.push('<p class="mut">Запросов: ' + esc(cp.queries) + ', найдено ' + unit + ': ' + esc(cp.advertisers) + '; только одним запросом: ' + esc(cp.found_by_one_query) + ', двумя: ' + esc(cp.found_by_two_queries) + '.' +
+        (cp.estimated_total ? ' Оценка Chao2 (нижняя граница числа рекламодателей, которых можно найти такими запросами): ~' + esc(cp.estimated_total) + ', найдено ~' + esc(Math.round(100 * cp.share_seen)) + '%. Вероятность, что следующий такой запрос не принесёт нового рекламодателя: ~' + esc(Math.round(100 * cp.sample_coverage)) + '%. Оценка честна для запросов-синонимов одного товара; если запросы про разные услуги, каждый ищет свой рынок и число завышено.' : ' Для оценки полноты нужно хотя бы 3 запроса и 5 рекламодателей.') +
+        (cp.library ? ' Meta показывает по ' + esc(cp.library.queries) + ' запросам ~' + esc(cp.library.library_ads) + ' объявлений, собрано ' + esc(cp.library.collected_ads) + ' (' + esc(Math.round(100 * cp.library.share)) + '%; варианты одного объявления Meta считает отдельно).' : '') + '</p>');
+      if (cp.curve.length >= 2) out.push('<div class="grid">' + bars('Новых ' + unit + ' по запросам (в порядке сбора)', cp.curve.map(c => [c.query, c.new_advertisers]), Math.max(1, cp.advertisers)) + '</div>');
+    }
+    if (rb && rb.shares.length) {
+      const METRIC = { door: 'Дверь', format: 'Формат', hook: 'Хук' };
+      const p = x => Math.round(100 * x) + '%';
+      out.push('<p class="mut">Доля рекламодателей, у которых это есть, и 95% интервал: насколько доля может сдвинуться, если бы в выборку попали другие рекламодатели того же рынка (пересчёт 1000 случайных выборок рекламодателей). Широкий интервал значит, что вывод держится на нескольких рекламодателях.' + (rb.disputed_advertisers ? ' «Со спорными»: та же доля, если ' + esc(rb.disputed_advertisers) + ' спорных рекламодателей считать конкурентами.' : '') + '</p>');
+      out.push(table(['Показатель', 'Значение', 'Рекламодателей', 'Доля', '95% интервал', ...(rb.disputed_advertisers ? ['Со спорными'] : [])], rb.shares.map(s => [
+        esc(METRIC[s.metric] || s.metric), esc(s.value), esc(s.advertisers), esc(p(s.share)), esc(p(s.low) + '–' + p(s.high)), ...(rb.disputed_advertisers ? [esc(p(s.with_disputed))] : [])
+      ])));
+      if (rb.leader && rb.leader.changes.length) {
+        out.push('<p class="mut">Доли по объявлениям с самым крупным рекламодателем и без него (' + esc(p(rb.leader.share)) + ' объявлений выборки): ' + esc(rb.leader.page) + '. Если доля сильно меняется, она описывает его, а не нишу.</p>');
+        out.push(table(['Показатель', 'Значение', 'С ним', 'Без него'], rb.leader.changes.map(c => [esc(METRIC[c.metric] || c.metric), esc(c.value), esc(p(c.with)), esc(p(c.without))])));
+      }
+    }
   }
 
   if ((r.longrun || []).length) {
@@ -271,6 +310,14 @@ function buildHtml(m) {
     const st = r.stopped;
     out.push('<h2>Остановленные объявления</h2><p class="mut">Объявления, которые Библиотека больше не показывает как активные: ' + esc(st.ads) + ' от ' + esc(st.advertisers) + ' рекламодателей. Медиана показа ' + esc(st.median_run_days) + ' дн.; ' + esc(st.short_lived) + ' остановлены меньше чем за 2 недели (похоже на тест, который не сработал). Долгий показ до остановки не говорит, что объявление работало хорошо.</p>');
     if ((st.top || []).length) out.push(table(['Страница', 'Дней показа', 'Вариантов', 'Формат', 'Дверь', 'Текст'], st.top.map(t => [esc(t.page), esc(t.run_days), esc(t.variants), esc(t.fmt), esc(t.door), link(t.url, t.text)])));
+    const sv = r.survival;
+    if (sv && sv.eligible) {
+      const p = x => Math.round(100 * x) + '%';
+      out.push('<h3>Что пробовали и бросили</h3><p class="mut">Из ' + esc(sv.eligible) + ' объявлений, запущенных не позже чем за ' + esc(sv.days) + ' дней до среза, остановлено быстрее чем за ' + esc(sv.days) + ' дней: ' + esc(sv.killed) + ' (' + esc(p(sv.rate)) + '). Чем выше доля у формата, двери или хука, тем чаще его выключали быстро, как неудачный тест. Группа из 1-2 рекламодателей это их привычка, а не вывод о нише; группы меньше 5 объявлений не показаны.</p>');
+      const rowsOf = (label, list) => list.map(g => [esc(label), esc(g.value), esc(g.ads), esc(g.killed), esc(p(g.rate)), esc(g.advertisers)]);
+      const all = [...rowsOf('Формат', sv.by_format), ...rowsOf('Дверь', sv.by_door), ...rowsOf('Хук', sv.by_hook.slice(0, 10))];
+      if (all.length) out.push(table(['Показатель', 'Значение', 'Объявл.', 'Остановлено быстро', 'Доля', 'Рекламодателей'], all));
+    }
   }
 
   if ((r.creative_clusters || []).length || (r.store_groups || []).length) {
