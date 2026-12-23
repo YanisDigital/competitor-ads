@@ -29,6 +29,7 @@ function mergeSlices(outDir, srcDirs, opts = {}) {
       if (vals.length > 1) throw new Error(`The slices are not comparable: "${k}" differs (${vals.join(' vs ')}). Use --force to merge anyway.`);
     }
   }
+  const pagesIn0 = new Set(parseCsv(fs.readFileSync(path.join(sources[0], 'ads.csv'), 'utf8')).map(r => r.page));
   const byId = new Map();
   for (const d of sources) {
     for (const r of parseCsv(fs.readFileSync(path.join(d, 'ads.csv'), 'utf8'))) {
@@ -42,6 +43,8 @@ function mergeSlices(outDir, srcDirs, opts = {}) {
   merged.date = metas.map(m => m.date).filter(Boolean).sort().pop() || merged.date;
   merged.queries = uniq(metas.flatMap(m => m.queries || []));
   merged.rate_limited_queries = uniq(metas.flatMap(m => m.rate_limited_queries || []));
+  // the Library's own result counts of every folder: without them the queries of a later folder lose their coverage
+  if (metas.some(m => m.library_counts)) merged.library_counts = Object.assign({}, ...metas.map(m => m.library_counts || {}));
   for (const k of STATE) delete merged[k];
   for (const k of STATE) if (last[k] !== undefined) merged[k] = last[k];
   merged.merged_from = sources.map(d => path.relative(process.cwd(), d) || '.');
@@ -50,12 +53,14 @@ function mergeSlices(outDir, srcDirs, opts = {}) {
   fs.writeFileSync(path.join(outDir, 'run.json'), JSON.stringify(merged, null, 2), 'utf8');
   const now = merged.date ? Date.parse(merged.date) / 1000 : Date.now() / 1000;
   fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(buildReport(rows, { longDays: 90, now }), null, 2), 'utf8');
+  const newPages = uniq(rows.map(r => r.page)).filter(p => p && !pagesIn0.has(p)).sort();
   for (const f of ['curation.json', 'niche.json']) {
     if (fs.existsSync(path.join(outDir, f))) continue;
     const src = sources.find(d => fs.existsSync(path.join(d, f)));
     if (src) fs.copyFileSync(path.join(src, f), path.join(outDir, f));
   }
-  return { rows: rows.length, sources: sources.length, queries: merged.queries.length, advertisers: new Set(rows.map(r => r.page)).size };
+  return { rows: rows.length, sources: sources.length, queries: merged.queries.length, advertisers: new Set(rows.map(r => r.page)).size,
+    unreviewed: fs.existsSync(path.join(outDir, 'curation.json')) ? newPages : [] };
 }
 
 module.exports = { mergeSlices };
@@ -70,6 +75,8 @@ if (require.main === module) {
   try {
     const r = mergeSlices(args[0], args.slice(1), { force });
     console.log(`Merged ${r.sources} folders into ${args[0]}: ${r.rows} ads, ${r.advertisers} advertisers, ${r.queries} queries.`);
+    // a whitelist drops them silently, an exclude list counts them as competitors: either way somebody has to look
+    if (r.unreviewed.length) console.log(`curation.json was written before ${r.unreviewed.length} of these advertisers appeared; review them: ${r.unreviewed.slice(0, 30).join(' | ')}`);
   } catch (e) {
     console.error(e.message);
     process.exit(1);

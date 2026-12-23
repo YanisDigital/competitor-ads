@@ -3,6 +3,24 @@
 Entries without a prefix belong to `meta-ads-niche-report`; the TikTok plugin is
 versioned on its own (`tiktok-ads-niche-report`, its tags are prefixed).
 
+## [0.18.3] and [tiktok-ads-niche-report 0.1.13] - 2026-12-23
+
+Both plugins: `meta-ads-niche-report` and `tiktok-ads-niche-report`.
+
+### Added
+- `suggest_queries.js` prints `vocabulary`: words and phrases of the competitors' ads that no query asks for yet, one
+  advertiser one vote, with the number of removed (noise) advertisers that use them. `new_words` share no word with a
+  query; `narrower` add a word to a query whose results were cut short. `--ignore <words>` leaves the city out.
+- TikTok: `merge.js` joins snapshots (ads, queries, TikTok's own counts, opened details).
+- `merge.js` names the advertisers that `curation.json` has not seen yet.
+
+### Changed
+- The next step `more_queries` names the commands.
+
+### Fixed
+- Meta `merge.js` kept the Library's result counts (`library_counts`) of the first folder only, so the queries of the
+  other folders lost their coverage.
+
 ## [tiktok-ads-niche-report 0.1.12] - 2026-12-21
 
 Two stages by default, as in `meta-ads-niche-report` 0.18.1, for the Ad Library. Search results carry the advertiser's

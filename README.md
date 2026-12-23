@@ -333,7 +333,8 @@ block says to collect again.
 (`extra_hooks`, `noise`, `currency`, `seasons`, `policy`); the report, Excel,
 HTML, the text checks and the comparison read it on top of the preset, so the
 hooks of a new niche get a strength per advertiser like any other.
-`suggest_queries.js` turns it into a preset draft after curation.
+`suggest_queries.js` turns it into a preset draft after curation, and lists the
+words competitors use in their ads that no query asks for yet.
 
 ## Security and privacy
 

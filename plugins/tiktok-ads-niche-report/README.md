@@ -51,6 +51,9 @@ competitors do.
   conclusions rest on one big advertiser or on the disputed ones, an effort
   index (unique videos shown now and the lower bound of their reach, not
   budget) and what competitors tried and switched off within two weeks.
+- New queries from the market's own words: words and phrases of the competitors'
+  ads that no query asks for yet (`suggest_queries.js`); `merge.js` adds the new
+  run to the old snapshot.
 - Videos cut into storyboards (hook 0–3 s, quarters, end) with a tag vocabulary
   (hook type, format, face in the first second, text overlay, end CTA).
 - Leaders' landing pages next to their ads (promised vs on the page, prices,

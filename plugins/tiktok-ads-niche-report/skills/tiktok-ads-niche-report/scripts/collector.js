@@ -873,7 +873,7 @@
     if (s.source === 'cc' && !s.curated) add('curate_cc', 'Убрать нерелевантные объявления (curation.json → exclude_ids)', 'Отрасль в Creative Center широкая: в подборку попадают соседние товары и услуги.', 'Просмотреть объявления, id лишних записать в curation.json → "exclude_ids".');
     if (!s.preset && !s.niche) add('niche_hooks', 'Хуки ниши в niche.json', 'Для ниши нет пресета: посчитаны только базовые хуки.', 'Записать niche.json рядом с ads.csv (extra_hooks, noise, currency) и пересобрать отчёт.');
     if (s.source === 'library' && s.curated && typeof s.advertisers === 'number' && s.advertisers < SMALL_SAMPLE) add('few_competitors', 'Конкурентов меньше ' + SMALL_SAMPLE + ': расширить, а не углублять', 'После чистки ' + s.advertisers + ' конкурентов: хуки и форматы на такой выборке это гипотезы. Полезнее добавить запросы-синонимы товара и другие страны Ad Library, чем разбирать креативы.', (s.pages_of || s.full_slice ? '' : 'второй этап: python scrape.py --pages-of <срез> (в папку <срез>-full); ') + 'добавить запросы по названию товара и его синонимам (не по поводу и не по адресату), затем снова чистка и suggest_queries.js; сравнить страны: node geo_compare.js <срез1> <срез2>.', { urgent: true });
-    if (s.source === 'library' && typeof s.share_seen === 'number' && s.share_seen < 0.7) add('more_queries', 'Добавить запросы: рынок не исчерпан', 'По оценке Chao2 запросы нашли около ' + Math.round(100 * s.share_seen) + '% рекламодателей, которых можно найти такими словами: многих находит только один запрос. Выводы о нише опираются на неполный список.', 'Добавить 3-5 запросов: синонимы товара, другие языки, разговорные названия (слова из текстов найденных конкурентов), затем снова чистка; новые запросы к TikTok только по просьбе пользователя.', { needs: 'только по просьбе пользователя: новые запросы к TikTok' });
+    if (s.source === 'library' && typeof s.share_seen === 'number' && s.share_seen < 0.7) add('more_queries', 'Добавить запросы: рынок не исчерпан', 'По оценке Chao2 запросы нашли около ' + Math.round(100 * s.share_seen) + '% рекламодателей, которых можно найти такими словами: многих находит только один запрос. Выводы о нише опираются на неполный список.', 'Добавить 3-5 запросов: синонимы товара, другие языки, разговорные названия (слова из текстов найденных конкурентов даёт node suggest_queries.js <срез>), собрать их в отдельную папку, склеить node merge.js и почистить новых рекламодателей; новые запросы к TikTok только по просьбе пользователя.', { needs: 'только по просьбе пользователя: новые запросы к TikTok' });
     if (s.ig_unchecked > 0) add('profiles', 'Проверить шапки профилей Instagram', 'Реклама ' + s.ig_profiles + ' профилей Instagram ведёт в профиль (не проверено ' + s.ig_unchecked + '): воронка часто идёт дальше по ссылке в шапке (Telegram-канал или бот, закрытая группа, сайт, Taplink). Без этого «профиль Instagram» выглядит конечной точкой.', 'node profiles.js list <срез>, открыть профили в браузере, ссылки из шапки записать: node profiles.js set <срез> <ник> --link <url> (или --status no_links / private / login_wall).', { needs: s.curated ? 'только с согласия пользователя: открывает Instagram в браузере' : 'сначала отобрать конкурентов (curation.json)' });
     if (s.source === 'library' && s.unchecked > 0) add('details', 'Открыть детали лидеров (CTA, ссылка, цель, таргетинг)', 'У ' + s.unchecked + ' объявлений неизвестно, куда ведёт реклама, какой CTA и на кого таргет.', 'python scripts/details.py <срез> --limit 40 (или __tti.details() в браузере).', { needs: s.curated ? '' : 'сначала отобрать конкурентов (curation.json)' });
     if (!s.manifest && s.age_days > CREATIVE_LINK_DAYS) add('creatives_recollect', 'Креативы: ссылки, скорее всего, уже не работают', 'Срезу ' + Math.round(s.age_days) + ' дн., ссылки TikTok на видео и обложки живут недолго.', 'Собрать срез заново и сразу после чистки скачать креативы.');
@@ -906,6 +906,101 @@
     }
     const lo = langOf || {};
     return { curated: true, keep, drop, preset_services: keep.map(k => ({ [lo[k.query] || 'en']: k.query })) };
+  }
+
+  // ---- Market vocabulary: words of the competitors' own ads as candidates for new queries ----
+  // Queries written before the first run hold the words WE know. The competitors' ads hold the words the market uses.
+  // For every word and 2-3 word phrase: how many competitors use it, how many of the advertisers removed by curation
+  // (noise) do, and whether the present queries already reach it. One advertiser is one vote, however many ads it has.
+  // The list is a hint, not a decision: a person picks the names of the goods out of it.
+  const VOCAB_STOP = new Set(('the and for with from your you our are this that all new get now not but can will has have more just one out who how what when why its it is in on of to at by we be or as an so if no do my me us ' +
+    'und der die das mit für von den dem des ein eine einen ist im auf zu dein deine wir sie ihr nicht auch oder wie bei als aus nach jetzt mehr ' +
+    'dla oraz się nie jest na do od za po przez ten ta to te jak już czy co że twój twoje twoja nasz nasze nas ci ze tylko więcej teraz ' +
+    'les des pour une avec dans sur vous votre nos est que qui par plus ' + 'los las para con una por que del más sus ' +
+    'и в на с со по за из от до для не но а или как что это все всё вы ваш ваша ваше ваши мы наш наша наши вам вас нас нам мне я ты он она они их его её ее если уже только так без при под над у о об бы же ли есть быть был была были будет можно нужно чтобы когда где кто то та те тот эта этот эти который которые которая также еще ещё более самый самые каждый сейчас здесь там тебя тебе твой твоя себя себе свой свою своего своих ' +
+    'і й та в у на з із зі по за від до для не але а або як що це все всі ви ваш ваша ваше ваші ми наш наша наші вам вас нас нам мені я ти він вона вони їх його її якщо вже тільки лише так без при під над о об би же чи є бути був була були буде можна треба щоб коли де хто то ті той ця цей ці який які яка також ще більше самий кожен кожна зараз тут там тебе тобі твій твоя себе собі свій свою своїх своє вашого вашому вашої вашу вашим ваших вашей вашему нашого нашому нашої нашу наших нашей нашего через після після после час время времени більш дуже очень саме именно просто далі дальше перші першу первую первый немає нет щось что-то чого чего хочете хочеш хотите хочешь повністю полностью буває вул ул лише любой любая будь').split(/\s+/));
+  // Call-to-action and offer words: they say how the ad sells, not what.
+  const VOCAB_AD = new Set(('shop buy order free sale off discount click link bio price today save shipping delivery offer learn sign book call message ' +
+    'kup zamów darmowa promocja rabat kliknij link cena dziś sprawdź zapisz jetzt kaufen kostenlos rabatt angebot preis ' +
+    'купить купи заказать закажи заказ заказы скидка скидки скидку акция акции бесплатно бесплатный бесплатная цена цены подробнее подробности ссылка ссылке пишите напишите директ сообщения звоните запись записаться запишись запишитесь доставка доставку подарок сегодня грн руб тел телефон ' +
+    'купити замовити замовляй замовляйте замовлення знижка знижки знижку акція акції безкоштовно безкоштовна безкоштовний ціна ціни детальніше посилання посиланням пишіть напишіть дірект повідомлення дзвоніть запис записатися запишись записуйся записуйтесь доставка доставку подарунок сьогодні direct directу запису записи запису чекаю чекаємо ждем жду пиши пишіть заявку заявка заявок обирай обирайте выбирай обери сайт сайті сайте замість вместо цене ціною').split(/\s+/));
+  // A rough stem that groups the forms of one word (пиво / пива / пивом, siłownia / siłowni): a grouping key, never shown.
+  const vocabStem = w => {
+    const s = w.replace(/['’ʼ]/g, '');
+    const t = s.replace(/(?:ість|ості|остью|істю|ами|ями|ого|ому|ими|ові|еві|ах|ях|ів|ов|ев|ей|ой|ою|ею|ий|ый|ій|ая|яя|ую|юю|ое|ее|их|ых|ом|ем|ам|ям|[аяоеиіїєуюыэьй])$/, '')
+      .replace(/(?:ings?|edy?|ies|es|s|ego|emu|ych|ymi|ami|ach|ów|om|en|ern?|ie|ia|[aeiouyąęé])$/, '');
+    return t.length >= 3 ? t : s;
+  };
+  // Phrases never run across punctuation, a line break, a number, a link or a {{template}} field.
+  const vocabChunks = t => String(t || '').slice(0, 30000).toLowerCase()
+    .replace(/https?:\/\/\S{1,2000}|www\.\S{1,2000}|\S{0,100}@\S{1,100}|\{\{[^{}]{0,100}\}\}/g, ' | ')
+    .split(/[^\p{L}\p{M}'’ʼ \u00a0-]+|\s-+\s/u)
+    .map(c => c.match(/\p{L}[\p{L}\p{M}'’ʼ-]*/gu) || []).filter(c => c.length);
+
+  // rows: the competitors' ads; noiseRows: ads of advertisers curation removed. opts: { stats (queryStats), ignore (city
+  // and other words that are not about the goods), limit }. kind: 'new' (no present query shares a word with it) or
+  // 'narrower' (it adds a word to a query that was cut short: refused "load more", capped, or under half of the results held).
+  function marketVocabulary(rows, noiseRows, opts = {}) {
+    const limit = opts.limit || 30;
+    const ignore = new Set((opts.ignore || []).flatMap(w => vocabChunks(w).flat()).map(vocabStem));
+    const stemsOf = t => [...new Set(vocabChunks(t).flat().filter(w => !VOCAB_STOP.has(w)).map(vocabStem))].filter(s => !ignore.has(s));
+    const queries = (opts.stats || []).filter(q => q && !String(q.query).startsWith('page: '))
+      .map(q => ({ query: q.query, stems: stemsOf(q.query), cut: !!(q.rate_limited || q.capped) || (typeof q.coverage === 'number' && q.coverage < 0.5) })).filter(q => q.stems.length);
+    const usable = w => w.length >= 3 && !VOCAB_STOP.has(w) && !VOCAB_AD.has(w) && !ignore.has(vocabStem(w));
+    // key -> { pages, forms: surface form -> pages }; Maps, because a word of an ad may be "constructor"
+    const scan = (list, keepForms) => {
+      const terms = new Map(), pages = new Set();
+      for (const r of list) {
+        const page = pageKey(r.page);
+        if (!page) continue;
+        pages.add(page);
+        const own = new Set(vocabChunks(r.page).flat().map(vocabStem)); // its own name is not a word of the market
+        for (const ws of vocabChunks([r.title, r.body].filter(Boolean).join('\n'))) {
+          const ok = ws.map(w => usable(w) && !own.has(vocabStem(w)));
+          for (let i = 0; i < ws.length; i++) {
+            if (!ok[i]) continue;
+            for (const n of [1, 2, 3]) {
+              if (i + n > ws.length || !ok[i + n - 1]) continue;
+              if (n === 3 && !VOCAB_STOP.has(ws[i + 1])) continue; // three words only around a preposition: "курсы для бровистов"
+              const part = ws.slice(i, i + n);
+              const key = part.map(vocabStem).join(' ');
+              let t = terms.get(key);
+              if (!t) terms.set(key, t = { pages: new Set(), forms: new Map() });
+              t.pages.add(page);
+              if (keepForms) {
+                const f = part.join(' ');
+                if (!t.forms.has(f)) t.forms.set(f, new Set());
+                t.forms.get(f).add(page);
+              }
+            }
+          }
+        }
+      }
+      return { terms, total: pages.size };
+    };
+    const good = scan(rows || [], true), noise = scan(noiseRows || [], false);
+    const minPages = good.total >= 20 ? 3 : 2; // one advertiser's word is its habit
+    const found = [];
+    for (const [key, t] of good.terms) {
+      const n = t.pages.size;
+      if (n < minPages) continue;
+      const bad = noise.terms.has(key) ? noise.terms.get(key).pages.size : 0;
+      const lift = noise.total ? ((n + 0.5) / (good.total + 1)) / ((bad + 0.5) / (noise.total + 1)) : null;
+      if (lift !== null && lift < 1.5) continue; // the noise says it about as often: not a word of this niche
+      const stems = key.split(' ').filter(s => !VOCAB_STOP.has(s));
+      const shares = queries.filter(q => q.stems.some(s => stems.includes(s)));
+      const wider = shares.filter(q => q.cut);
+      const adds = stems.some(s => !queries.some(q => q.stems.includes(s)));
+      if (shares.length && !(wider.length && adds)) continue; // a present query already asks for it
+      const term = [...t.forms.entries()].sort((a, b) => b[1].size - a[1].size || a[0].length - b[0].length || (a[0] < b[0] ? -1 : 1))[0][0];
+      found.push({ key, term, kind: shares.length ? 'narrower' : 'new', extends: wider.slice(0, 3).map(q => q.query), competitors: n, share: Math.round(100 * n / good.total) / 100,
+        noise_advertisers: noise.total ? bad : null, examples: [...t.pages].slice(0, 3), score: n * (lift === null ? 1 : Math.log(lift)) });
+    }
+    // "лазерна епіляція" says more than "лазерна": drop a word when a phrase with it holds most of its advertisers
+    const kept = found.filter(a => !found.some(b => b !== a && b.key.length > a.key.length && (' ' + b.key + ' ').includes(' ' + a.key + ' ') && b.competitors >= 0.7 * a.competitors));
+    kept.sort((a, b) => b.score - a.score || b.competitors - a.competitors || (a.key < b.key ? -1 : 1));
+    const out = kind => kept.filter(x => x.kind === kind).slice(0, limit).map(({ key, score, kind: k, extends: ext, ...x }) => (k === 'narrower' ? { ...x, extends: ext } : x));
+    return { competitors: good.total, noise_advertisers: noise.total, min_competitors: minPages, new_words: out('new'), narrower: out('narrower') };
   }
 
   const strengthOf = (advertisers, top_share) => (advertisers >= 5 && top_share <= 0.5 ? 'strong' : advertisers >= 3 && top_share <= 0.7 ? 'moderate' : 'weak');
@@ -2012,7 +2107,7 @@
       HOOK_PATTERNS, LIBRARY_COUNTRIES, isLibraryCountry, sourceForCountry, langsForCountry, currencyForCountry,
       domainOf, normalizeLibraryAd, detailsFromJson, parseDetailText, mergeDetails, normalizeCcAd, parseCcDetailText, objectiveName,
       igHandleOf, nextStepDoor, profileFunnel, scrubNote, buildQueries, classifyDoor, hookPatterns, priceHits, checkClientFit, serviceEconomics, CLIENT_RULES,
-      applyCuration, queryStats, completeness, robustness, reachMin, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, strengthOf,
+      applyCuration, queryStats, completeness, robustness, reachMin, seasonWarnings, snapshotWarnings, nextSteps, suggestQueries, marketVocabulary, strengthOf,
       CREATIVE_TAGS, videoFramePlan, aspectOf, creativeMedia, selectCreatives, lintCreatives, creativesSummary,
       pageKey, csvRecords, checkFacts, metricValue, lintHypotheses, TIKTOK_CTAS, CC_INDUSTRIES, COST_NAMES, buildReport,
       siteFacts, compareAdVsSite, pixelsIn, isTrackerLink, queryMatch, payerDiffers, prioritizeHypotheses, planTests, VARIABLE_TYPES, diffSnapshots, runDays, isActive, reachRank, pickForDetails,
